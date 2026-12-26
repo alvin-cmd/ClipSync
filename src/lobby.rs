@@ -90,8 +90,15 @@ impl Lobby {
         if let Some(text) = invite {
             ensure!(valid_invite(text), "Check the six-character lobby code.");
         }
+        #[cfg(not(test))]
         let node =
             Node::start(NodeOptions::default()).context("Could not start the lobby network.")?;
+        #[cfg(not(test))]
+        let (discovery, addrs) = (&node as &dyn code::ShortStore, vec![]);
+        #[cfg(test)]
+        let node = tests::local_node();
+        #[cfg(test)]
+        let (discovery, addrs) = tests::local_discovery(&node, invite.is_none());
         let (link, published, display, full) = match invite {
             None => {
                 let host = node.host(HostConfig {
@@ -101,13 +108,13 @@ impl Lobby {
                 })?;
                 let full = host.code().encode();
                 // If short-code lookup is down, a full invite can still connect via iroh.
-                let short = code::publish_short(&node, &host.code()).ok();
+                let short = code::publish_short(discovery, &host.code()).ok();
                 let display = short.as_ref().map(ShortCode::text).unwrap_or_default();
                 (Link::Host(host), short, display, full)
             }
             Some(text) => {
                 let text = text.trim();
-                let resolved = code::resolve_code(&node, text)
+                let resolved = code::resolve_code(discovery, text)
                     .context("Couldn't find that lobby. Ask the host for a full invite.")?;
                 let guest = node
                     .join(
@@ -115,7 +122,7 @@ impl Lobby {
                         &Hello::new(compat(), name),
                         &JoinOptions {
                             timeout: Duration::from_secs(16),
-                            ..Default::default()
+                            addrs,
                         },
                     )
                     .context("Couldn't join the lobby")?;
@@ -126,7 +133,7 @@ impl Lobby {
         let lobby = Self {
             link,
             gate: Gate::default(),
-            published,
+            published: if cfg!(test) { None } else { published },
         };
         let welcome = Welcome {
             me: lobby.slot(),
@@ -314,7 +321,23 @@ mod tests {
         Ok(())
     }
 
-    fn local_node() -> Node {
+    // Keep UI tests on this computer. The explicitly ignored network smoke
+    // test above is the only test that can publish an invite.
+    pub(super) fn local_discovery(
+        node: &Node,
+        host: bool,
+    ) -> (&'static dyn code::ShortStore, Vec<std::net::SocketAddr>) {
+        use std::sync::{LazyLock, Mutex};
+        static STORE: LazyLock<MemoryStore> = LazyLock::new(MemoryStore::default);
+        static ADDRS: Mutex<Vec<std::net::SocketAddr>> = Mutex::new(Vec::new());
+        let mut addrs = ADDRS.lock().unwrap();
+        if host {
+            *addrs = node.direct_addrs();
+        }
+        (&*STORE, addrs.clone())
+    }
+
+    pub(super) fn local_node() -> Node {
         Node::start(NodeOptions {
             relay: Relay::Disabled,
             ..Default::default()

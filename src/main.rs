@@ -6,6 +6,7 @@ mod session;
 mod shortcut;
 mod tray;
 mod ui;
+mod window;
 
 fn main() {
     if let Err(e) = run() {
@@ -34,8 +35,13 @@ fn run() -> anyhow::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_icon(icon.clone())
             .with_inner_size(ui::WINDOW)
-            .with_resizable(false)
-            .with_maximize_button(false),
+            .with_decorations(false)
+            .with_min_inner_size([520.0, 480.0])
+            .with_resizable(true)
+            .with_maximize_button(true),
+        vsync: true,
+        hardware_acceleration: eframe::HardwareAcceleration::Preferred,
+        renderer: eframe::Renderer::Glow,
         centered: true,
         ..Default::default()
     };

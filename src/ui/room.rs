@@ -1,0 +1,277 @@
+use super::*;
+
+impl ClipSync {
+    pub(super) fn room(&mut self, ui: &mut Ui, b: Rect) {
+        let Some(room) = &self.room else {
+            return;
+        };
+        let host = room.me == HOST_SLOT;
+        let armed = self.session.as_ref().is_some_and(Session::armed);
+        let mut action = None;
+        let wide = b.width() >= 740.;
+        let top = b.top() + (b.height() - if wide { 572. } else { 742. }).max(0.) / 2.;
+        let footer = b.bottom() - 84.;
+        let left = r(
+            b.left(),
+            top + 32.,
+            if wide {
+                (b.width() * 0.38).min(368.)
+            } else {
+                b.width()
+            },
+            if wide { 388. } else { 192. },
+        );
+        frame(ui, left, PANEL, EDGE);
+        let x = left.left() + 24.;
+        let y = left.top() + 26.;
+        label(ui, x, y + 5., "Lobby code", medium(15.), SECONDARY);
+        let no_code = room.code.is_empty();
+        if no_code {
+            label(ui, x, y + 55., "Use the full invite", strong(20.), FG);
+        } else {
+            label(ui, x, y + 55., &room.code, strong(31.), FG);
+            if mini(
+                ui,
+                r(x + 182., y + 37., 36., 36.),
+                "Copy lobby code",
+                Glyph::Copy,
+            ) {
+                ui.ctx().copy_text(room.code.clone());
+                self.message = Some(("Lobby code copied.".into(), false));
+            }
+        }
+        if style::action(
+            ui,
+            r(x, y + 98., 172., 40.),
+            "Copy full invite",
+            Normal,
+            Some(Glyph::Clipboard),
+        ) {
+            ui.ctx().copy_text(room.invite.clone());
+            self.message = Some(("Full invite copied. Share it privately.".into(), false));
+        }
+        let (sx, sy) = if wide {
+            (x, y + 208.)
+        } else {
+            (x + 230., y + 12.)
+        };
+        if wide {
+            line(ui, x, left.right() - 24., y + 168.);
+        }
+        if let Some(app) = self.settings.recorder {
+            logo(ui, app, pos2(sx + 18., sy + 8.), 30.);
+            label(
+                ui,
+                sx + 48.,
+                sy + 7.,
+                if wide || b.width() > 560. {
+                    app.name()
+                } else {
+                    "Recorder"
+                },
+                medium(15.),
+                FG,
+            );
+        }
+        label(
+            ui,
+            sx,
+            sy + 60.,
+            if armed {
+                "Group shortcut"
+            } else {
+                "Clipping paused"
+            },
+            font(14.),
+            if armed { SECONDARY } else { ACCENT },
+        );
+        caps(ui, sx, sy + 94., &self.settings.group);
+
+        let list_x = if wide { left.right() + 40. } else { b.left() };
+        let list_y = if wide {
+            left.top()
+        } else {
+            left.bottom() + 16.
+        };
+        let right = b.right();
+        label(ui, list_x, list_y + 21., "Players", strong(20.), FG);
+        label(
+            ui,
+            list_x + 90.,
+            list_y + 22.,
+            format!("{} / 8", room.members.len()),
+            font(14.),
+            QUIET,
+        );
+        if host
+            && style::action(
+                ui,
+                r(right - 144., list_y + 1., 144., 38.),
+                if self.locked {
+                    "Unlock lobby"
+                } else {
+                    "Lock lobby"
+                },
+                Normal,
+                Some(if self.locked {
+                    Glyph::Unlock
+                } else {
+                    Glyph::Lock
+                }),
+            )
+        {
+            action = Some(Action::Lock(!self.locked));
+        }
+        line(ui, list_x, right, list_y + 55.);
+        for (i, m) in room.members.iter().take(8).enumerate() {
+            let cy = list_y + 80. + i as f32 * 40.;
+            let me = m.slot == room.me;
+            let name: String = m
+                .name
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(18)
+                .collect();
+            ui.painter()
+                .circle_filled(pos2(list_x + 5., cy), 3.3, GREEN);
+            label(ui, list_x + 22., cy, &name, medium(15.), FG);
+            let role = match (me, m.slot == HOST_SLOT) {
+                (true, true) => "Host  ·  You",
+                (true, false) => "You",
+                (false, true) => "Host",
+                _ => "",
+            };
+            if !role.is_empty() {
+                let size = ui
+                    .painter()
+                    .layout_no_wrap(role.into(), font(13.), SECONDARY)
+                    .size();
+                label(ui, right - size.x - 4., cy, role, font(13.), SECONDARY);
+            }
+            if host && !me {
+                ui.push_id(m.slot, |ui| {
+                    if self.removing == Some(m.slot) {
+                        if button(ui, r(right - 126., cy - 16., 86., 32.), "Remove", Danger) {
+                            action = Some(Action::Remove(m.slot));
+                            self.removing = None;
+                        }
+                        if mini(
+                            ui,
+                            r(right - 33., cy - 16., 32., 32.),
+                            "Cancel removal",
+                            Glyph::Close,
+                        ) {
+                            self.removing = None;
+                        }
+                    } else if mini(
+                        ui,
+                        r(right - 32., cy - 16., 32., 32.),
+                        "Remove player",
+                        Glyph::Remove,
+                    ) {
+                        self.removing = Some(m.slot);
+                    }
+                });
+            }
+        }
+        if room.members.len() == 1 {
+            let mid = pos2((list_x + right) / 2., list_y + 221.);
+            icon(ui, Glyph::Users, mid - vec2(0., 32.), 30., QUIET);
+            center(
+                ui,
+                mid + vec2(0., 9.),
+                "Waiting for friends",
+                strong(17.),
+                FG,
+            );
+            center(
+                ui,
+                mid + vec2(0., 36.),
+                if self.locked {
+                    "Unlock the lobby so friends can join."
+                } else {
+                    "Share your invite to bring them into the lobby."
+                },
+                font(13.),
+                SECONDARY,
+            );
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.removing = None;
+        }
+        let (notice, err) = if let Some((msg, e)) = &self.message {
+            (msg.as_str(), *e)
+        } else if !armed {
+            ("Paused. You won’t send or receive clip requests.", false)
+        } else {
+            (
+                "Anyone in the lobby can request a clip. Keep the invite private.",
+                false,
+            )
+        };
+        let color = if err { ERROR } else { SECONDARY };
+        icon(
+            ui,
+            Glyph::Info,
+            pos2(b.left() + 9., footer - 36.),
+            17.,
+            color,
+        );
+        paragraph(
+            ui,
+            b.left() + 26.,
+            footer - 46.,
+            b.width() - 26.,
+            notice,
+            color,
+        );
+        line(ui, b.left(), right, footer);
+        let cy = footer + 20.;
+        let leave = style::action(
+            ui,
+            r(b.left() - 9., cy, 140., 44.),
+            if host { "End lobby" } else { "Leave lobby" },
+            Text,
+            Some(Glyph::Exit),
+        );
+        if style::action(
+            ui,
+            r(right - 308., cy, 112., 44.),
+            if armed { "Pause" } else { "Resume" },
+            Normal,
+            Some(if armed { Glyph::Pause } else { Glyph::Play }),
+        ) {
+            if let Some(s) = &self.session {
+                s.set_armed(!armed);
+            }
+            if let Some(tray) = &self.tray {
+                tray.update(
+                    true,
+                    if armed {
+                        "ClipSync • Paused"
+                    } else {
+                        "ClipSync • In lobby"
+                    },
+                );
+            }
+            self.message = None;
+        }
+        if button(
+            ui,
+            r(right - 184., cy, 184., 44.),
+            "Clip for everyone",
+            if armed { Primary } else { Disabled },
+        ) {
+            action = Some(Action::Clip);
+        }
+        if let Some(a) = action
+            && let Some(s) = &self.session
+            && let Err(e) = s.command(a)
+        {
+            self.error(e);
+        }
+        if leave {
+            self.leave();
+        }
+    }
+}

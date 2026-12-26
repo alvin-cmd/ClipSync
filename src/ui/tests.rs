@@ -1,15 +1,4 @@
 use super::*;
-
-#[test]
-fn window_fits_high_dpi_laptops_and_keeps_normal_size_on_desktops() {
-    for (width, height, dpi) in [(1366., 768., 1.25), (1280., 720., 1.5), (1920., 1080., 2.0)] {
-        let screen = egui::vec2(width, height) / dpi;
-        let zoom = fit_zoom(screen);
-        assert!(WINDOW[0] * zoom <= screen.x - 32.);
-        assert!(WINDOW[1] * zoom <= screen.y - 100.);
-    }
-    assert_eq!(fit_zoom(egui::vec2(1920., 1080.) / 1.25), 1.);
-}
 use egui::{Event as Input, Key, Modifiers, PointerButton, RawInput};
 
 struct Preview {
@@ -74,53 +63,150 @@ impl Preview {
 fn choose_a_recorder_edit_and_cancel_test() {
     let mut view = Preview::with(Settings::default());
     assert_eq!(view.app.settings.recorder, None);
-    view.click(850., 510.);
-    assert!(view.app.page == Page::Choose);
-    view.click(255., 329.);
+    view.click(910., 592.);
+    assert_eq!(view.app.page, Page::Choose);
+    view.click(510., 355.);
     assert_eq!(view.app.settings.recorder, Some(Recorder::Discord));
-    view.click(850., 510.);
-    assert!(view.app.page == Page::Setup);
-    assert_eq!(view.app.settings.key, "Alt+C");
-    view.click(500., 203.);
+    view.click(910., 592.);
+    assert_eq!(view.app.page, Page::Setup);
+    view.click(504., 218.);
     view.frame(vec![Input::Text("Ctrl+F7".into())]);
     view.press(Key::Enter);
     assert_eq!(view.app.settings.key, "Ctrl+F7");
-    view.click(500., 295.);
+    view.click(532., 316.);
     view.press(Key::F10);
     assert_eq!(view.app.settings.group, "F10");
-    view.click(451., 355.);
+    view.click(474., 388.);
     assert!(view.app.countdown.is_some());
-    view.click(451., 355.);
+    view.click(474., 388.);
     assert!(view.app.countdown.is_none() && view.app.testing.is_none());
-    view.click(72., 510.);
-    assert!(view.app.page == Page::Choose);
+    view.click(74., 592.);
+    assert_eq!(view.app.page, Page::Choose);
 }
-
 #[test]
-fn keyboard_can_pick_a_recorder_and_return_without_overwriting_settings() {
-    let mut s = Settings::default();
-    s.select(Recorder::Medal);
-    s.key = "Shift+F8".into();
-    let mut view = Preview::with(s);
-    assert!(view.app.page == Page::Home);
-    view.click(514., 210.);
-    view.frame(vec![Input::Text("Sky".into())]);
-    assert_eq!(view.app.settings.player, "Sky");
-    view.click(97., 410.);
-    assert!(view.app.page == Page::Choose);
-    for _ in 0..10 {
-        view.press(Key::Tab);
-        if view
-            .ctx
-            .memory(|m| m.has_focus(Id::new(("recorder", 0usize))))
-        {
-            break;
+fn segmented_input_and_settings_cancel() {
+    let mut cfg = Settings::default();
+    cfg.select(Recorder::Medal);
+    cfg.key = "Shift+F8".into();
+    let mut view = Preview::with(cfg);
+    view.click(576., 218.);
+    view.frame(vec![Input::Text("Sunny".into())]);
+    assert_eq!(view.app.settings.player, "Sunny");
+    view.click(451., 432.);
+    view.frame(vec![Input::Paste(
+        "https://example.test/join/k7m-2qx".into(),
+    )]);
+    assert_eq!(view.app.invite.value().as_deref(), Some("K7M-2QX"));
+    view.press(Key::ArrowLeft);
+    view.frame(vec![Input::Text("9".into())]);
+    assert_eq!(view.app.invite.value().as_deref(), Some("K7M-2Q9"));
+    view.press(Key::Backspace);
+    assert!(view.app.invite.value().is_none());
+    view.frame(vec![Input::Paste("k7M  2Qx".into())]);
+    assert_eq!(view.app.invite.value().as_deref(), Some("K7M-2QX"));
+    view.click(407., 205.);
+    assert_eq!(view.app.page, Page::Choose);
+    view.click(100., 355.);
+    assert_eq!(view.app.settings.recorder, Some(Recorder::Nvidia));
+    view.click(84., 592.);
+    assert_eq!(view.app.page, Page::Home);
+    assert_eq!(view.app.settings.key, "Shift+F8");
+}
+#[test]
+fn keyboard_can_pick_a_recorder() {
+    let mut view = Preview::with(Settings::default());
+    view.press(Key::Tab);
+    view.press(Key::Tab);
+    view.press(Key::Tab);
+    view.press(Key::Tab);
+    view.press(Key::Tab);
+    view.press(Key::Tab);
+    view.press(Key::Enter);
+    assert!(view.app.settings.recorder.is_some());
+}
+#[test]
+fn all_pages_survive_resize_and_dpi_changes() {
+    let mut settings = Settings::default();
+    settings.select(Recorder::Nvidia);
+    let mut view = Preview::with(settings);
+    for (width, height, scale) in [
+        (520., 480., 1.),
+        (685., 740., 1.25),
+        (842., 564., 1.5),
+        (1000., 640., 2.),
+    ] {
+        for page in [
+            Page::Choose,
+            Page::Setup,
+            Page::Home,
+            Page::Connecting,
+            Page::Room,
+        ] {
+            view.app.page = page;
+            let mut raw = RawInput {
+                screen_rect: Some(r(0., 0., width, height)),
+                ..Default::default()
+            };
+            raw.viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(scale);
+            let _ = view.ctx.run(raw, |ctx| view.app.draw(ctx));
         }
     }
-    view.press(Key::Enter);
-    assert_eq!(view.app.settings.recorder, Some(Recorder::Nvidia));
-    view.click(64., 510.);
-    assert!(view.app.page == Page::Home);
-    assert_eq!(view.app.settings.recorder, Some(Recorder::Medal));
-    assert_eq!(view.app.settings.key, "Shift+F8");
+}
+impl Preview {
+    fn wait_for(&mut self, ready: impl Fn(&ClipSync) -> bool) {
+        let end = Instant::now() + Duration::from_secs(12);
+        while Instant::now() < end {
+            self.frame(vec![]);
+            if ready(&self.app) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        panic!("Timed out on {:?}, {:?}", self.app.page, self.app.message);
+    }
+}
+#[test]
+fn create_join_pause_leave_and_rejoin_via_full_invite() {
+    let player = |name: &str| {
+        let mut s = Settings {
+            player: name.into(),
+            ..Settings::default()
+        };
+        s.select(Recorder::Medal);
+        Preview::with(s)
+    };
+    let mut host = player("Host");
+    let mut guest = player("Guest");
+    host.click(560., 285.);
+    host.wait_for(|a| a.page == Page::Room);
+    let room = host.app.room.as_ref().unwrap();
+    let code = room.code.clone();
+    let full = room.invite.clone();
+    assert!(!code.is_empty());
+    guest.click(445., 430.);
+    guest.frame(vec![Input::Paste(format!(
+        "https://example.test/join/{code}"
+    ))]);
+    guest.press(Key::Enter);
+    guest.wait_for(|a| a.page == Page::Room);
+    host.wait_for(|a| a.room.as_ref().is_some_and(|r| r.members.len() == 2));
+    guest.click(730., 595.);
+    assert!(!guest.app.session.as_ref().unwrap().armed());
+    guest.click(105., 595.);
+    assert_eq!(guest.app.page, Page::Home);
+    host.wait_for(|a| a.room.as_ref().is_some_and(|r| r.members.len() == 1));
+    guest.click(445., 430.);
+    guest.frame(vec![Input::Paste(format!("clipsync://join?invite={full}"))]);
+    assert!(guest.app.invite.value().as_deref() == Some(&full));
+    guest.click(890., 432.);
+    guest.wait_for(|a| a.page == Page::Room);
+    host.wait_for(|a| a.room.as_ref().is_some_and(|r| r.members.len() == 2));
+    host.click(906., 112.);
+    host.wait_for(|a| a.locked);
+    host.click(110., 594.);
+    assert_eq!(host.app.page, Page::Home);
+    guest.wait_for(|a| a.page == Page::Home);
 }

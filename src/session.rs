@@ -63,11 +63,15 @@ impl Session {
                     return Ok(());
                 }
                 let enabled = armed.clone();
-                let _binding = Binding::start(group, move || {
-                    if enabled.load(Ordering::Acquire) {
-                        let _ = tx.try_send(Action::Clip);
-                    }
-                })?;
+                let _binding = if cfg!(test) {
+                    None
+                } else {
+                    Some(Binding::start(group, move || {
+                        if enabled.load(Ordering::Acquire) {
+                            let _ = tx.try_send(Action::Clip);
+                        }
+                    })?)
+                };
                 let output = start_output(target, alive.clone(), armed.clone(), feed.clone())?;
                 feed.post(Update::Joined(welcome));
                 let dispatch = |event: Event| {

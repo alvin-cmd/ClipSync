@@ -279,6 +279,10 @@ pub enum Target {
 
 impl Target {
     pub fn trigger(&self) -> Result<String> {
+        ensure!(
+            !cfg!(test),
+            "Recorder output is disabled during automated UI tests."
+        );
         match self {
             Self::Keys(app, key) => {
                 ensure!(

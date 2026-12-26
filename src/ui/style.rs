@@ -1,70 +1,82 @@
+use super::art::{Glyph, icon};
 use eframe::egui::*;
 
-pub const BASE: Color32 = Color32::from_rgb(18, 18, 18);
-pub const PANEL: Color32 = Color32::from_gray(31);
-pub const FG: Color32 = Color32::from_gray(244);
-pub const SECONDARY: Color32 = Color32::from_gray(187);
-pub const QUIET: Color32 = Color32::from_gray(152);
-pub const EDGE: Color32 = Color32::from_gray(51);
+pub const BASE: Color32 = Color32::from_rgb(17, 18, 20);
+pub const PANEL: Color32 = Color32::from_rgb(24, 25, 28);
+pub const SURFACE: Color32 = Color32::from_rgb(29, 31, 34);
+pub const HOVER: Color32 = Color32::from_rgb(37, 39, 43);
+pub const RECESS: Color32 = Color32::from_rgb(15, 16, 18);
+pub const FG: Color32 = Color32::from_rgb(245, 245, 246);
+pub const SECONDARY: Color32 = Color32::from_rgb(177, 181, 190);
+pub const QUIET: Color32 = Color32::from_rgb(151, 155, 165);
+pub const EDGE: Color32 = Color32::from_rgb(48, 50, 54);
+pub const OUTLINE: Color32 = Color32::from_rgb(64, 67, 73);
 pub const ACCENT: Color32 = Color32::from_rgb(255, 132, 57);
-pub const W: f32 = 968.0;
-pub const PAD: f32 = 38.0;
-pub const COL: f32 = W - 2.0 * PAD;
-pub const END: f32 = W - PAD;
+pub const GREEN: Color32 = Color32::from_rgb(94, 201, 146);
+pub const ERROR: Color32 = Color32::from_rgb(255, 136, 116);
+pub const WARM: Color32 = Color32::from_rgb(40, 32, 27);
 
-pub fn style(ctx: &Context) {
+pub fn setup(ctx: &Context) {
     ctx.set_theme(Theme::Dark);
     ctx.options_mut(|opt| opt.zoom_with_keyboard = false);
-    let mut fonts = FontDefinitions::default();
-    let dir = std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or("C:\\Windows".into()))
-        .join("Fonts");
-    for (family, file, data) in [
+    let mut defs = FontDefinitions::default();
+    let fallback = defs.families[&FontFamily::Proportional].clone();
+    for (family, name, bytes) in [
         (
             FontFamily::Proportional,
-            "regular",
-            include_bytes!("../../assets/fonts/Geist-Regular.ttf").as_slice(),
+            "Inter",
+            include_bytes!("../../assets/fonts/Inter-Regular.ttf").as_slice(),
+        ),
+        (
+            FontFamily::Name("medium".into()),
+            "Inter Medium",
+            include_bytes!("../../assets/fonts/Inter-Medium.ttf").as_slice(),
         ),
         (
             FontFamily::Name("semibold".into()),
-            "semibold",
-            include_bytes!("../../assets/fonts/Geist-SemiBold.ttf").as_slice(),
-        ),
-        (
-            FontFamily::Name("bold".into()),
-            "bold",
-            include_bytes!("../../assets/fonts/Geist-Bold.ttf").as_slice(),
+            "Inter Semibold",
+            include_bytes!("../../assets/fonts/Inter-SemiBold.ttf").as_slice(),
         ),
     ] {
-        let mut fallback = fonts.families[&FontFamily::Proportional].clone();
-        fonts
-            .font_data
-            .insert(file.into(), FontData::from_static(data).into());
-        fallback.insert(0, file.into());
-        fonts.families.insert(family, fallback);
+        defs.font_data
+            .insert(name.into(), FontData::from_static(bytes).into());
+        let mut list = vec![name.to_owned()];
+        list.extend(fallback.iter().cloned());
+        defs.families.insert(family, list);
     }
-    let mut fallback = fonts.families[&FontFamily::Proportional].clone();
-    if let Ok(data) = std::fs::read(dir.join("segmdl2.ttf")) {
-        fonts
-            .font_data
-            .insert("symbols".into(), FontData::from_owned(data).into());
-        fallback.insert(0, "symbols".into());
-    }
-    fonts
-        .families
-        .insert(FontFamily::Name("symbols".into()), fallback);
-    ctx.set_fonts(fonts);
+    ctx.set_fonts(defs);
     ctx.style_mut(|s| {
+        s.text_styles.insert(TextStyle::Body, font(14.));
+        s.text_styles.insert(TextStyle::Button, medium(14.));
+        s.text_styles.insert(TextStyle::Heading, strong(18.));
         s.visuals.panel_fill = BASE;
-        s.visuals.selection.bg_fill = Color32::from_gray(84);
-        s.visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
-        s.visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
-        s.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, FG);
-        s.visuals.widgets.noninteractive.fg_stroke.color = FG;
-        s.visuals.extreme_bg_color = Color32::from_gray(23);
-        s.visuals.window_corner_radius = 4.into();
+        s.visuals.window_fill = SURFACE;
+        s.visuals.window_stroke = Stroke::new(1.0_f32, OUTLINE);
+        s.visuals.window_corner_radius = 8.into();
+        s.visuals.popup_shadow = epaint::Shadow {
+            offset: [0, 4],
+            blur: 14,
+            spread: 0,
+            color: Color32::from_black_alpha(90),
+        };
         s.visuals.override_text_color = Some(FG);
-        s.spacing.interact_size.y = 34.0;
-        s.animation_time = 0.07;
+        s.visuals.faint_bg_color = PANEL;
+        s.visuals.extreme_bg_color = RECESS;
+        s.visuals.selection.bg_fill = Color32::from_rgb(103, 64, 39);
+        s.visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
+        s.visuals.text_cursor.stroke = Stroke::new(1.5_f32, ACCENT);
+        // The default dark ramp nearly doubles edge coverage on small glyphs.
+        // Use a gentler coverage curve with the real Inter faces.
+        s.visuals.text_alpha_from_coverage = epaint::AlphaFromCoverage::Gamma(0.82);
+        s.visuals.widgets.hovered.bg_fill = HOVER;
+        s.visuals.widgets.active.bg_fill = OUTLINE;
+        s.visuals.widgets.inactive.bg_fill = SURFACE;
+        s.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, EDGE);
+        s.animation_time = 0.15;
+        s.spacing.interact_size.y = 30.;
+        s.spacing.tooltip_width = 300.;
+        s.spacing.window_margin = Margin::same(10);
+        s.interaction.tooltip_delay = 0.38;
     });
 }
 pub fn r(x: f32, y: f32, w: f32, h: f32) -> Rect {
@@ -73,139 +85,209 @@ pub fn r(x: f32, y: f32, w: f32, h: f32) -> Rect {
 pub fn font(size: f32) -> FontId {
     FontId::proportional(size)
 }
+pub fn medium(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("medium".into()))
+}
 pub fn strong(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("semibold".into()))
 }
-pub fn label(ui: &Ui, x: f32, y: f32, text: impl ToString, face: FontId, color: Color32) {
+pub fn px(ui: &Ui, v: f32) -> f32 {
+    let p = ui.ctx().pixels_per_point();
+    (v * p).round() / p
+}
+pub fn snap(ui: &Ui, pos: Pos2) -> Pos2 {
+    pos2(px(ui, pos.x), px(ui, pos.y))
+}
+pub fn rect(ui: &Ui, area: Rect) -> Rect {
+    Rect::from_min_max(snap(ui, area.min), snap(ui, area.max))
+}
+pub fn hair(ui: &Ui) -> f32 {
+    1. / ui.ctx().pixels_per_point()
+}
+pub fn line(ui: &Ui, a: f32, b: f32, y: f32) {
     ui.painter()
-        .text(pos2(x, y), Align2::LEFT_CENTER, text, face, color);
+        .rect_filled(rect(ui, r(a, y, b - a, hair(ui))), 0, EDGE);
 }
-pub fn bold(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("bold".into()))
-}
-pub fn paragraph(ui: &Ui, x: f32, y: f32, width: f32, text: &str, color: Color32) {
-    let p = ui.painter();
-    let g = p.layout(text.into(), font(14.0), color, width);
-    p.galley(pos2(x, y), g, color);
-}
-pub fn symbol(ui: &Ui, pos: Pos2, glyph: char, size: f32, color: Color32) {
-    ui.painter().text(
-        pos,
-        Align2::CENTER_CENTER,
-        glyph,
-        FontId::new(size, FontFamily::Name("symbols".into())),
-        color,
-    );
-}
-pub fn footer(ui: &Ui) {
-    line(ui, 0.0, W, 470.0);
-}
-pub fn split(ui: &Ui) {
-    ui.painter()
-        .rect_filled(r(0.0, 67.0, 352.0, 403.0), 0, Color32::from_gray(24));
-    ui.painter()
-        .vline(352.0, 67.0..=470.0, Stroke::new(1.0_f32, EDGE));
-}
-pub fn line(ui: &Ui, start: f32, end: f32, y: f32) {
-    ui.painter()
-        .hline(start..=end, y, Stroke::new(1.0_f32, EDGE));
-}
-pub fn frame(ui: &Ui, rect: Rect, fill: Color32, edge: Color32) {
+pub fn box_at(ui: &Ui, area: Rect, rad: u8, fill: Color32, border: Color32) {
     ui.painter().rect(
-        rect,
-        5,
+        rect(ui, area),
+        rad,
         fill,
-        Stroke::new(1.0_f32, edge),
+        Stroke::new(hair(ui), border),
         StrokeKind::Inside,
     );
 }
-
+pub fn frame(ui: &Ui, area: Rect, fill: Color32, edge: Color32) {
+    box_at(ui, area, 8, fill, edge);
+}
+pub fn label(ui: &Ui, x: f32, y: f32, text: impl ToString, face: FontId, color: Color32) {
+    let g = ui.painter().layout_no_wrap(text.to_string(), face, color);
+    ui.painter()
+        .galley(snap(ui, pos2(x, y - g.size().y / 2.)), g, color);
+}
+pub fn center(ui: &Ui, pos: Pos2, text: impl ToString, face: FontId, color: Color32) {
+    let g = ui.painter().layout_no_wrap(text.to_string(), face, color);
+    ui.painter().galley(snap(ui, pos - g.size() / 2.), g, color);
+}
+pub fn paragraph(ui: &Ui, x: f32, y: f32, w: f32, text: &str, color: Color32) {
+    let mut job = text::LayoutJob::simple(text.into(), font(14.), color, w);
+    job.sections[0].format.line_height = Some(21.);
+    let galley = ui.painter().layout_job(job);
+    ui.painter().galley(snap(ui, pos2(x, y)), galley, color);
+}
+pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let f = |i: u8, j: u8| (i as f32 + (j as f32 - i as f32) * t).round() as u8;
+    Color32::from_rgba_premultiplied(
+        f(a.r(), b.r()),
+        f(a.g(), b.g()),
+        f(a.b(), b.b()),
+        f(a.a(), b.a()),
+    )
+}
+pub fn tween(ui: &Ui, id: Id, b: bool) -> f32 {
+    let t = ui.ctx().animate_bool_with_time(id, b, 0.14);
+    t * t * (3. - 2. * t)
+}
+pub fn focus(ui: &Ui, area: Rect, focused: bool) {
+    if focused {
+        ui.painter().rect_stroke(
+            rect(ui, area.expand(2.)),
+            9,
+            Stroke::new(hair(ui), ACCENT),
+            StrokeKind::Outside,
+        );
+    }
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Primary,
     Normal,
     Text,
     Disabled,
+    Danger,
 }
 pub use Kind::*;
 
-pub fn button(ui: &mut Ui, area: Rect, text: &str, kind: Kind) -> bool {
-    let resp = ui.interact(
+pub fn action(ui: &mut Ui, area: Rect, title: &str, kind: Kind, glyph: Option<Glyph>) -> bool {
+    let enabled = kind != Disabled;
+    let hit = ui.interact(
         area,
-        ui.id().with(text),
-        if kind == Disabled {
-            Sense::hover()
-        } else {
+        ui.id().with(("button", title)),
+        if enabled {
             Sense::click()
+        } else {
+            Sense::hover()
         },
     );
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, kind != Disabled, text));
-    let hot = resp.hovered() || resp.has_focus();
-    let (fill, color) = match kind {
-        Primary => (
-            if hot {
-                Color32::from_rgb(255, 159, 93)
-            } else {
-                ACCENT
-            },
-            BASE,
-        ),
+    hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, title));
+    let hot = tween(ui, hit.id.with("hot"), enabled && hit.hovered());
+    let press = tween(ui, hit.id.with("down"), hit.is_pointer_button_down_on());
+    let primary = tween(ui, hit.id.with("on"), kind == Primary);
+    let (fill, color, border) = match kind {
+        Primary | Disabled => {
+            let active = mix(
+                mix(ACCENT, Color32::from_rgb(255, 151, 87), hot),
+                Color32::from_rgb(226, 109, 38),
+                press,
+            );
+            (
+                mix(HOVER, active, primary),
+                mix(QUIET, BASE, primary),
+                Color32::TRANSPARENT,
+            )
+        }
         Normal => (
-            if hot {
-                Color32::from_gray(53)
-            } else {
-                Color32::from_gray(40)
-            },
+            mix(mix(SURFACE, HOVER, hot), OUTLINE, press),
             FG,
+            mix(OUTLINE, QUIET, hot * 0.5),
         ),
-        Text => (
-            if hot {
-                Color32::from_gray(46)
+        Text | Danger => (
+            mix(Color32::TRANSPARENT, HOVER, hot),
+            if kind == Danger {
+                ERROR
             } else {
-                Color32::TRANSPARENT
+                mix(SECONDARY, FG, hot)
             },
-            if hot { FG } else { SECONDARY },
+            Color32::TRANSPARENT,
         ),
-        Disabled => (Color32::from_gray(42), Color32::from_gray(132)),
-    };
-    let border = if resp.has_focus() {
-        FG
-    } else if kind == Normal {
-        Color32::from_gray(77)
-    } else {
-        Color32::TRANSPARENT
     };
     frame(ui, area, fill, border);
-    ui.painter().text(
-        area.center(),
-        Align2::CENTER_CENTER,
-        text,
-        strong(14.0),
+    focus(ui, area, hit.has_focus());
+    let text = ui.painter().layout_no_wrap(
+        title.into(),
+        if kind == Text {
+            medium(14.)
+        } else {
+            strong(14.)
+        },
         color,
     );
-    kind != Disabled && resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
+    let width = text.size().x;
+    let pos = area.center() + vec2(0., press * hair(ui));
+    let trailing = glyph == Some(Glyph::Right);
+    let left = pos.x - width / 2.
+        + if glyph.is_none() {
+            0.
+        } else if trailing {
+            -12.
+        } else {
+            12.
+        };
+    if let Some(g) = glyph {
+        icon(
+            ui,
+            g,
+            pos2(
+                if trailing {
+                    left + width + 16.
+                } else {
+                    left - 16.
+                },
+                pos.y,
+            ),
+            17.,
+            color,
+        );
+    }
+    ui.painter().galley(
+        snap(ui, pos2(left, pos.y - text.size().y / 2.)),
+        text,
+        color,
+    );
+    enabled && hit.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
-
-pub fn icon_button(ui: &mut Ui, area: Rect, tip: &str, icon: char) -> bool {
-    let resp = ui
+pub fn button(ui: &mut Ui, area: Rect, title: &str, kind: Kind) -> bool {
+    action(ui, area, title, kind, None)
+}
+pub fn mini(ui: &mut Ui, area: Rect, tip: &str, g: Glyph) -> bool {
+    let hit = ui
         .interact(area, ui.id().with(tip), Sense::click())
         .on_hover_text(tip)
         .on_hover_cursor(CursorIcon::PointingHand);
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, tip));
-    let hot = resp.hovered() || resp.has_focus();
-    if hot {
-        ui.painter().rect_filled(area, 4, Color32::from_gray(49));
-    }
-    ui.painter().text(
-        area.center(),
-        Align2::CENTER_CENTER,
-        icon,
-        FontId::new(15.0, FontFamily::Name("symbols".into())),
-        if hot { FG } else { SECONDARY },
-    );
-    resp.clicked()
+    hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, tip));
+    let t = tween(ui, hit.id, hit.hovered() || hit.has_focus());
+    ui.painter()
+        .rect_filled(rect(ui, area), 6, mix(Color32::TRANSPARENT, HOVER, t));
+    icon(ui, g, area.center(), 17., mix(SECONDARY, FG, t));
+    focus(ui, area, hit.has_focus());
+    hit.clicked()
 }
-
+pub fn caps(ui: &Ui, x: f32, y: f32, value: &str) {
+    let mut at = x;
+    for (i, key) in value.split('+').enumerate() {
+        if i > 0 {
+            center(ui, pos2(at + 9., y), "+", font(13.), QUIET);
+            at += 18.;
+        }
+        let galley = ui.painter().layout_no_wrap(key.into(), medium(13.), FG);
+        let width = (galley.size().x + 14.).max(26.);
+        let cap = r(at, y - 12., width, 24.);
+        box_at(ui, cap, 5, HOVER, OUTLINE);
+        ui.painter()
+            .galley(snap(ui, cap.center() - galley.size() / 2.), galley, FG);
+        at += width;
+    }
+}
 pub fn field(
     ui: &mut Ui,
     area: Rect,
@@ -228,9 +310,9 @@ pub fn field(
     let resp = inner.add(
         TextEdit::singleline(value)
             .id(ui.id().with(("field", id)))
-            .hint_text(hint)
+            .hint_text(RichText::new(hint).font(font(14.)).color(QUIET))
             .char_limit(limit)
-            .font(font(16.0))
+            .font(font(15.0))
             .frame(false)
             .margin(0)
             .password(secret)
@@ -239,20 +321,24 @@ pub fn field(
     if ui.is_enabled() && clicked.contains_pointer() && ui.input(|i| i.pointer.primary_clicked()) {
         resp.request_focus();
     }
-    let border = if resp.has_focus() {
-        ACCENT
-    } else if clicked.hovered() {
-        QUIET
-    } else {
-        Color32::from_gray(72)
-    };
+    let t = tween(ui, resp.id.with("active"), resp.has_focus());
+    let border = mix(if clicked.hovered() { QUIET } else { OUTLINE }, ACCENT, t);
+    ui.ctx().accesskit_node_builder(resp.id, |node| {
+        node.set_label(match id {
+            "player" => "Nickname",
+            "port" => "OBS WebSocket port",
+            "password" => "OBS WebSocket password",
+            "group" => "Group shortcut",
+            _ => "Recorder shortcut",
+        })
+    });
     ui.painter().set(
         bg,
         Shape::Rect(epaint::RectShape::new(
-            area,
-            4,
-            Color32::from_gray(28),
-            Stroke::new(1.0_f32, border),
+            rect(ui, area),
+            8,
+            RECESS,
+            Stroke::new(hair(ui), border),
             StrokeKind::Inside,
         )),
     );
@@ -328,38 +414,21 @@ pub fn shortcut_field(ui: &mut Ui, area: Rect, id: &str, value: &mut String) -> 
         )
     });
     let hot = hit.hovered() || hit.has_focus();
-    frame(
-        ui,
-        area,
-        Color32::from_gray(28),
-        if hot { QUIET } else { Color32::from_gray(67) },
-    );
+    frame(ui, area, RECESS, if hot { QUIET } else { OUTLINE });
     let cy = area.center().y;
-    let mut x = area.left() + 11.0;
+    let x = area.left() + 11.0;
     if value.is_empty() {
         label(ui, x, cy, "Set shortcut", font(14.0), QUIET);
     } else if let Ok(key) = value.parse::<crate::shortcut::Shortcut>() {
-        for (i, key) in key.to_string().split('+').enumerate() {
-            if i > 0 {
-                label(ui, x + 7.0, cy - 0.5, "+", font(14.0), QUIET);
-                x += 23.0;
-            }
-            let text = ui.painter().layout_no_wrap(key.into(), strong(13.0), FG);
-            let w = (text.rect.width() + 16.0).max(28.0);
-            let cap = r(x, cy - 12.0, w, 24.0);
-            frame(ui, cap, Color32::from_gray(43), Color32::from_gray(74));
-            ui.painter()
-                .galley(cap.center() - text.rect.size() / 2.0, text, FG);
-            x += w;
-        }
+        caps(ui, x, cy, &key.to_string());
     } else {
-        label(ui, x, cy, value.as_str(), font(14.0), FG);
+        label(ui, x, cy, value.as_str(), font(14.), FG);
     }
-    symbol(
+    icon(
         ui,
-        pos2(area.right() - 21.0, cy),
-        '\u{e70f}',
-        14.0,
+        Glyph::Edit,
+        pos2(area.right() - 21., cy),
+        15.,
         if hot { FG } else { QUIET },
     );
     if hit.clicked() || hit.gained_focus() {
