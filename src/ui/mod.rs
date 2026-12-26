@@ -310,7 +310,12 @@ impl ClipSync {
 
     fn connecting(&mut self, ui: &mut Ui, b: Rect) {
         let mid = b.center();
-        let time = ui.input(|i| i.time) as f32;
+        let moving = motion(ui);
+        let time = if moving {
+            ui.input(|i| i.time) as f32
+        } else {
+            0.
+        };
         let points = (0..=48)
             .map(|i| {
                 let angle = time * 4.5 + i as f32 * 0.095;
@@ -321,7 +326,9 @@ impl ClipSync {
             .circle_stroke(mid - vec2(0., 70.), 18., Stroke::new(2.0_f32, OUTLINE));
         ui.painter()
             .add(egui::Shape::line(points, Stroke::new(2.4_f32, ACCENT)));
-        ui.ctx().request_repaint();
+        if moving {
+            ui.ctx().request_repaint();
+        }
         let joining = self.invite.value().is_some();
         center(
             ui,
@@ -400,7 +407,11 @@ impl ClipSync {
                         ui.set_min_height(h);
                         // Fade the new page in without moving controls under the cursor.
                         if let Some(start) = self.transition {
-                            let t = (start.elapsed().as_secs_f32() / 0.14).min(1.);
+                            let t = if motion(ui) {
+                                (start.elapsed().as_secs_f32() / 0.175).min(1.)
+                            } else {
+                                1.
+                            };
                             if t >= 1. {
                                 self.transition = None;
                             } else {
@@ -424,6 +435,12 @@ impl ClipSync {
 }
 impl eframe::App for ClipSync {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        if ctx.input(|i| i.viewport().minimized == Some(true)) {
+            self.events();
+            self.test_clip(ctx);
+            self.background(ctx);
+            return;
+        }
         self.draw(ctx);
     }
 }

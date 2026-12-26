@@ -8,15 +8,19 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub struct Tray {
     hwnd: isize,
+    style: i32,
     icon: TrayIcon,
     leave: MenuItem,
     leave_rx: mpsc::Receiver<()>,
 }
 
-fn show(hwnd: isize) {
+fn show(hwnd: isize, style: i32) {
     // Only the HWND supplied by eframe for this instance is touched.
     unsafe {
-        ShowWindow(hwnd as _, SW_RESTORE);
+        SetWindowLongW(hwnd as _, GWL_EXSTYLE, style);
+        if IsIconic(hwnd as _) != 0 {
+            ShowWindow(hwnd as _, SW_RESTORE);
+        }
         SetForegroundWindow(hwnd as _);
     }
 }
@@ -27,6 +31,7 @@ impl Tray {
             bail!("Windows is required.")
         };
         let hwnd = handle.hwnd.get();
+        let style = unsafe { GetWindowLongW(hwnd as _, GWL_EXSTYLE) };
         let open = MenuItem::new("Open ClipSync", true, None);
         let leave = MenuItem::new("Leave lobby", false, None);
         let quit = MenuItem::new("Quit ClipSync", true, None);
@@ -44,14 +49,14 @@ impl Tray {
         let redraw = ctx.clone();
         MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
             if event.id == open_id {
-                show(hwnd);
+                show(hwnd, style);
             }
             if event.id == leave_id {
                 let _ = tx.send(());
-                show(hwnd);
+                show(hwnd, style);
             }
             if event.id == quit_id {
-                show(hwnd);
+                show(hwnd, style);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             ctx.request_repaint();
@@ -65,12 +70,13 @@ impl Tray {
                     ..
                 }
             ) {
-                show(hwnd);
+                show(hwnd, style);
                 redraw.request_repaint();
             }
         }));
         Ok(Self {
             hwnd,
+            style,
             icon,
             leave,
             leave_rx,
@@ -81,8 +87,13 @@ impl Tray {
         let _ = self.icon.set_tooltip(Some(tip));
     }
     pub fn hide(&self) {
+        // A hidden HWND cannot consume pending WM_PAINT events. With eframe
+        // that can keep the event loop polling after a scheduled repaint.
+        // A minimized tool window leaves the taskbar and still drains events.
         unsafe {
-            ShowWindow(self.hwnd as _, SW_HIDE);
+            let tool = (self.style | WS_EX_TOOLWINDOW as i32) & !(WS_EX_APPWINDOW as i32);
+            SetWindowLongW(self.hwnd as _, GWL_EXSTYLE, tool);
+            ShowWindow(self.hwnd as _, SW_MINIMIZE);
         }
     }
     pub fn leaving(&self) -> bool {

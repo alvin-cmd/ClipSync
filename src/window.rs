@@ -20,6 +20,19 @@ pub const BAR: f32 = 52.0;
 pub const BUTTON: f32 = 48.0;
 const ID: usize = 0x4353;
 
+pub fn motion_enabled() -> bool {
+    let mut enabled = 1_i32;
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            (&mut enabled as *mut i32).cast(),
+            0,
+        );
+    }
+    enabled != 0
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct Caption {
     pub over: bool,
@@ -152,6 +165,12 @@ unsafe extern "system" fn proc(
         let hook = &*(data as *const Hook);
         let state = hook.state.get();
         match msg {
+            WM_SETTINGCHANGE => {
+                let animate = motion_enabled();
+                hook.ctx
+                    .style_mut(|s| s.animation_time = if animate { 0.12 } else { 0.0 });
+                hook.ctx.request_repaint();
+            }
             WM_NCHITTEST => return region(hwnd, l, true) as LRESULT,
             WM_NCMOUSEMOVE => {
                 let over = w as u32 == HTMAXBUTTON;

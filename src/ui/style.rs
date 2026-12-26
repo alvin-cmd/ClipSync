@@ -72,7 +72,11 @@ pub fn setup(ctx: &Context) {
         s.visuals.widgets.active.bg_fill = OUTLINE;
         s.visuals.widgets.inactive.bg_fill = SURFACE;
         s.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, EDGE);
-        s.animation_time = 0.15;
+        s.animation_time = if crate::window::motion_enabled() {
+            0.12
+        } else {
+            0.0
+        };
         s.spacing.interact_size.y = 30.;
         s.spacing.tooltip_width = 300.;
         s.spacing.window_margin = Margin::same(10);
@@ -145,8 +149,17 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     )
 }
 pub fn tween(ui: &Ui, id: Id, b: bool) -> f32 {
-    let t = ui.ctx().animate_bool_with_time(id, b, 0.14);
+    if ui.style().animation_time == 0. {
+        return if b { 1. } else { 0. };
+    }
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(id, b, ui.style().animation_time);
     t * t * (3. - 2. * t)
+}
+pub fn motion(ui: &Ui) -> bool {
+    ui.style().animation_time > 0.
+        && ui.input(|i| i.focused && i.viewport().minimized != Some(true))
 }
 pub fn focus(ui: &Ui, area: Rect, focused: bool) {
     if focused {
