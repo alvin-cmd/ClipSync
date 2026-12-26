@@ -1,21 +1,43 @@
-# ClipSync
+<h1 align="center">
+  <img src="assets/mark.svg" width="40" height="40" align="top" alt=""> ClipSync
+</h1>
 
-**Save a game moment from every player’s point of view with one shortcut.**
+<p align="center">
+  <strong>Save the same play from every player’s point of view.</strong><br>
+  One shared hotkey for up to eight Windows players. Everyone keeps their own recorder and their own clips.
+</p>
 
-You overtake a friend on the last corner. Hit **F9** and your replay app saves the pass from your seat. Your friend’s app saves it from theirs. Each player keeps their own recording.
+<p align="center">
+  <a href="#get-started"><img src="docs/links/start.svg" height="36" alt="Get started"></a>
+  <a href="#recorders"><img src="docs/links/recorders.svg" height="36" alt="Recorders"></a>
+  <a href="#lobbies"><img src="docs/links/lobby.svg" height="36" alt="Lobbies"></a>
+  <a href="#build-for-windows"><img src="docs/links/build.svg" height="36" alt="Build for Windows"></a>
+</p>
 
-![The ClipSync recorder picker showing NVIDIA and Discord running side by side](docs/recorder-picker.png)
+<p align="center">
+  <a href="docs/recorder-picker.png"><picture>
+    <source media="(max-width: 640px)" srcset="docs/screens/compact.png">
+    <img src="docs/recorder-picker.png" width="960" alt="ClipSync showing NVIDIA ShadowPlay and Discord Clips running, with Discord selected. Three synchronized gameplay timelines show the same encounter.">
+  </picture></a>
+</p>
 
-## First game
+> <img src="docs/labels/tip.svg" height="22" alt="Tip">
+>
+> **Try it with a friend.** You’re using ShadowPlay and they’re using Medal. After a close round, hit **F9** once. Each recorder gets a request to save the last few seconds. You can compare both angles without anyone remembering to call out “clip that.”
 
-1. **Start your recorder.** Each player runs ClipSync on Windows and enables instant replay in their usual app. Players can use different recorders.
-2. **Choose the app that saves your clips.** ClipSync checks process names and common install folders. With several matches, you choose one. You can also pick an app manually.
-3. **Check both shortcuts.** Match *Save clip* to your recorder. Pick a different key for *Clip for everyone*. Click **Test clip**, switch to the game within four seconds, then check your recording folder. The test only runs on your PC.
-4. **Create or join a lobby.** Pick a nickname and share the six-character code privately. If the code fails, use **Copy full invite**. Once everyone is in, the host can lock the lobby.
-5. **Press F9** or your chosen group shortcut. Any player can request a save. Use **Pause** to ignore requests, or the tray menu to leave. Closing the host ends the lobby.
+## Get started
 
-> [!IMPORTANT]
-> Only join people you trust. A lobby member can trigger your configured save action. ClipSync sends no video, audio, files, passwords or key combinations to the other players.
+Each player needs [ClipSync on Windows](#build-for-windows) and a recorder with instant replay enabled. Open `clipsync.exe` on each PC.
+
+1. **Choose your recorder.** ClipSync checks running apps and common install folders. You can also pick one manually.
+2. **Check your shortcuts.** Match the save shortcut to your recorder. Pick a different key for **Clip for everyone**. Choose **Test clip**, switch to your game within four seconds, then check your recording folder.
+3. **Start a lobby.** Enter your nickname, choose **Create lobby** and share the code privately. Friends can paste a six-character code or a full invite and press **Enter**.
+4. **Play.** Anyone can press **F9** or their chosen group shortcut. Hide ClipSync in the system tray to keep the shortcut active in the background.
+
+<p align="center">
+  <a href="docs/screens/play-together.png"><img src="docs/screens/play-together.png" width="49%" alt="Entering a lobby code"></a>
+  <a href="docs/screens/lobby.png"><img src="docs/screens/lobby.png" width="49%" alt="The host and three friends in a ClipSync lobby"></a>
+</p>
 
 ## Recorders
 
@@ -26,28 +48,44 @@ You overtake a friend on the last corner. Hit **F9** and your replay app saves t
 | [Medal](https://medal.tv/learn/how-to-clip-on-pc) | Use Clips mode and check the capture key, typically `F8`. Full Session mode adds a bookmark. |
 | [OBS Studio](https://obsproject.com/kb/remote-control-guide) | Start Replay Buffer. Enable the local WebSocket server under **Tools**. Use OBS 30.2 or newer with obs-websocket 5.5 or a later 5.x release. Confirm the port and enter the password each session. |
 | SteelSeries GG | Enable Moments, then enter its capture shortcut. |
-| Other recorders | Choose **Custom** for apps that accept a global keyboard shortcut. Type the shortcut into the editor, e.g. `Ctrl+F8`. |
+| Other recorders | Choose **Custom hotkey** for apps that accept a global keyboard shortcut. Type a shortcut such as `Ctrl+F8` into the editor. |
 
-A running process doesn’t guarantee that replay is enabled. Windows sends shortcuts to the active desktop, so other programs using the same combination may respond. Some games and overlays ignore synthetic input. With hotkeys, ClipSync can report that it sent a shortcut. Only the recorder can confirm the file exists.
+**Running** means ClipSync found the process. Check that the replay buffer is on. Windows can send the same shortcut to several apps, and some games ignore simulated input. A sent shortcut or an accepted OBS request does not guarantee a file was written.
 
-## What syncs
+## Lobbies
 
-A lobby holds up to eight people. The host relays one save request per three seconds to avoid duplicate clips. Each client triggers its own configured shortcut or asks the local OBS WebSocket server to save its replay buffer. Network delay and each recorder’s buffer length affect the result. ClipSync does not align video frames or upload clips.
+> <img src="docs/labels/important.svg" height="22" alt="Important">
+>
+> **Keep invites private.** Every lobby member can trigger your local save action. Lock the lobby after everyone joins. Use **Pause** to stop sending and receiving clip requests, or leave from the tray.
 
-[Shortroom](https://github.com/peakoshi/shortroom) and iroh handle connections, public invite discovery and relays. Peers exchange nicknames, connection details, lobby state and save requests. Treat an invite like a key. The host can lock the lobby or remove a player.
+The host accepts one request every three seconds, including when two players hit their keys together. Each player’s recorder saves its own replay buffer. Network latency affects the timing, and buffer lengths can differ. ClipSync doesn’t edit, align or transfer video.
 
-Your nickname, recorder, shortcuts and OBS port are saved in `%LOCALAPPDATA%\ClipSync\settings.json`. The OBS password stays in memory. ClipSync registers the group shortcut only while connected.
+If a short code fails, ask the host to **Copy full invite**. It skips short-code lookup. The host can remove a player or end the lobby. If the host closes ClipSync, everyone needs a new invite.
 
-## Development
+[Shortroom](https://github.com/peakoshi/shortroom) and iroh handle connections, discovery and relays. Peers exchange nicknames, connection details, lobby state and save requests. Recorder shortcuts and OBS passwords stay on your PC. ClipSync stores your nickname, recorder, shortcuts and OBS port in `%LOCALAPPDATA%\ClipSync\settings.json`. The OBS password stays in memory for the session.
 
-Use a current stable Rust toolchain on Windows with the C++ build tools and Windows SDK.
+## Build for Windows
+
+Use stable Rust 1.94 or later on Windows x64 with the Visual C++ build tools and Windows SDK. Run these commands from the repository root.
 
 ```powershell
 cargo build --release --locked
-cargo test --locked
-cargo clippy --locked --all-targets -- -D warnings
+.\target\release\clipsync.exe
 ```
 
-Open `target\release\clipsync.exe`. The default tests use local peers and a simulated OBS server. They never send a real save shortcut. The separate `public_invite_round_trip` test publishes a temporary invite and requires internet access.
+The executable is portable. To update it, quit from the tray and replace the executable with a new build. To uninstall, delete the executable and optionally remove its settings file. Your recordings stay in your recorder’s folder.
 
-[Third-party assets and notices](THIRD_PARTY_NOTICES.md)
+<details>
+<summary>Run the checks</summary>
+
+```powershell
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --release --locked
+```
+
+The default tests use local peers and a simulated OBS server. Keyboard output is disabled. The ignored `public_invite_round_trip` test publishes a temporary invite and requires internet access.
+
+</details>
+
+[Screen gallery and verification](docs/verification.md) · [Asset credits and licenses](THIRD_PARTY_NOTICES.md)
