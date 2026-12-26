@@ -1,0 +1,47 @@
+[package]
+name = "clipsync"
+version = "0.1.0-alpha.1"
+description = "A shared replay hotkey for Windows gaming groups"
+edition = "2024"
+rust-version = "1.94"
+publish = false
+
+[dependencies]
+anyhow = "1"
+eframe = { version = "0.32.3", default-features = false, features = ["glow", "default_fonts"] }
+image = { version = "0.25", default-features = false, features = ["ico", "png"] }
+obws = "0.15"
+raw-window-handle = "0.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+shortroom = "0.1.2"
+tokio = { version = "1", features = ["rt", "net", "time"] }
+tray-icon = { version = "0.24", default-features = false }
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_Threading",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+winresource = "0.1"
+
+[dev-dependencies]
+futures-util = { version = "0.3", features = ["sink"] }
+tokio-websockets = { version = "0.13", features = ["server"] }
+
+[profile.dev.package."*"]
+debug = false
+
+# These dependencies also emit a Windows DLL. Keep the unoptimized symbol
+# count under the PE export limit with GNU toolchains.
+[profile.dev.package.iroh]
+opt-level = 1
+
+[profile.dev.package.iroh-relay]
+opt-level = 1
+
+[profile.release]
+strip = true

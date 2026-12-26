@@ -1,0 +1,48 @@
+#![cfg_attr(not(test), windows_subsystem = "windows")]
+
+mod lobby;
+mod recorder;
+mod session;
+mod shortcut;
+mod tray;
+mod ui;
+
+fn main() {
+    if let Err(e) = run() {
+        let message: Vec<u16> = format!("{e:#}").encode_utf16().chain([0]).collect();
+        unsafe {
+            use windows_sys::Win32::UI::WindowsAndMessaging::*;
+            MessageBoxW(
+                std::ptr::null_mut(),
+                message.as_ptr(),
+                windows_sys::core::w!("ClipSync"),
+                MB_ICONERROR,
+            );
+        }
+    }
+}
+
+fn run() -> anyhow::Result<()> {
+    use eframe::egui;
+    let pixels = image::load_from_memory(include_bytes!("../assets/clipsync.ico"))?.into_rgba8();
+    let icon = egui::IconData {
+        width: pixels.width(),
+        height: pixels.height(),
+        rgba: pixels.into_raw(),
+    };
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_icon(icon.clone())
+            .with_inner_size(ui::WINDOW)
+            .with_resizable(false)
+            .with_maximize_button(false),
+        centered: true,
+        ..Default::default()
+    };
+    eframe::run_native(
+        "ClipSync",
+        options,
+        Box::new(move |cc| Ok(Box::new(ui::ClipSync::new(cc, icon)?))),
+    )
+    .map_err(|e| anyhow::anyhow!("Could not open ClipSync. {e}"))
+}
