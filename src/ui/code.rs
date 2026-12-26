@@ -120,6 +120,10 @@ impl Invite {
         self.anchor = None;
     }
     fn input(&mut self, source: &str, paste: bool) {
+        if source.len() > 4096 {
+            self.error = Some(INVALID);
+            return;
+        }
         if paste && let Some(raw) = extract(source) {
             if let Ok(room) = RoomCode::decode(raw.trim()) {
                 self.clear();
@@ -361,7 +365,13 @@ impl Invite {
                 );
                 frame(ui, b, bg, stroke);
                 if let Some(c) = self.slots[i] {
-                    center(ui, b.center(), c, medium(24.), FG);
+                    center(
+                        ui,
+                        b.center() + vec2(0., 2. * (1. - filled)),
+                        c,
+                        strong(24.),
+                        mix(SECONDARY, FG, filled),
+                    );
                 } else if active {
                     let x = px(ui, b.center().x);
                     ui.painter()

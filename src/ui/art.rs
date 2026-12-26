@@ -1,5 +1,5 @@
 //! DPI-specific textures. Every resize starts at the source SVG or source frame.
-use super::style::{ACCENT, BASE};
+use super::style::ACCENT;
 use crate::recorder::Recorder;
 use eframe::egui::*;
 use image::imageops::{FilterType, resize};
@@ -156,97 +156,158 @@ pub fn logo(ui: &Ui, app: Recorder, pos: Pos2, size: f32) {
     );
 }
 
-const STILLS: [&[u8]; 15] = [
-    include_bytes!("../../assets/timeline/v0-0.png"),
-    include_bytes!("../../assets/timeline/v0-1.png"),
-    include_bytes!("../../assets/timeline/v0-2.png"),
-    include_bytes!("../../assets/timeline/v0-3.png"),
-    include_bytes!("../../assets/timeline/v0-4.png"),
-    include_bytes!("../../assets/timeline/v1-0.png"),
-    include_bytes!("../../assets/timeline/v1-1.png"),
-    include_bytes!("../../assets/timeline/v1-2.png"),
-    include_bytes!("../../assets/timeline/v1-3.png"),
-    include_bytes!("../../assets/timeline/v1-4.png"),
-    include_bytes!("../../assets/timeline/v2-0.png"),
-    include_bytes!("../../assets/timeline/v2-1.png"),
-    include_bytes!("../../assets/timeline/v2-2.png"),
-    include_bytes!("../../assets/timeline/v2-3.png"),
-    include_bytes!("../../assets/timeline/v2-4.png"),
-];
-
+/// Seven instants of a single encounter, rendered from three linked cameras.
+/// The game and its renderer are not shipped. Only one resolution of the atlas is kept on the GPU.
 #[derive(Default)]
 pub struct Timeline {
-    width: u32,
+    ready: Option<ColorImage>,
     texture: Option<TextureHandle>,
+    start: Option<f64>,
 }
+
 impl Timeline {
-    fn build(ctx: &Context, width: u32, height: u32, gap: u32) -> TextureHandle {
-        let w = width * 5 + 4 * gap;
-        let h = height * 3 + 2 * gap;
-        let mut strip = ColorImage::filled([w as usize, h as usize], Color32::TRANSPARENT);
-        for (i, src) in STILLS.into_iter().enumerate() {
-            let frame = image::load_from_memory(src)
-                .expect("race frame")
-                .into_rgb8();
-            let tile = resize(&frame, width, height, FilterType::Lanczos3);
-            let col = (i as u32 % 5) * (width + gap);
-            let row = (i as u32 / 5) * (height + gap);
-            for (x, y, p) in tile.enumerate_pixels() {
-                let u = col + x;
-                let t = (u.min(w - 1 - u) as f32 / (w as f32 * 0.24)).clamp(0., 1.);
-                let alpha = t * t * (3. - 2. * t) * 0.90;
-                let gray = (p[0] as f32 * 0.25 + p[1] as f32 * 0.63 + p[2] as f32 * 0.12) * 0.23;
-                let channel = |v: u8, b: u8| {
-                    (b as f32 * (1. - alpha) + (v as f32 * 0.77 + gray) * alpha) as u8
-                };
-                strip[(u as usize, (row + y) as usize)] = Color32::from_rgb(
-                    channel(p[0], BASE.r()),
-                    channel(p[1], BASE.g()),
-                    channel(p[2], BASE.b()),
-                );
-            }
+    fn decode(high: bool) -> ColorImage {
+        let data: &[u8] = if high {
+            include_bytes!("../../assets/timeline/hangar.png")
+        } else {
+            include_bytes!("../../assets/timeline/hangar-compact.png")
+        };
+        let pixels = image::load_from_memory(data)
+            .expect("bundled replay atlas")
+            .into_rgb8();
+        let size = [pixels.width() as usize, pixels.height() as usize];
+        ColorImage::from_rgb(size, &pixels)
+    }
+
+    pub fn preload() -> Self {
+        let dpi = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForSystem() };
+        Self {
+            ready: Some(Self::decode(dpi > 120)),
+            ..Self::default()
         }
-        ctx.load_texture("synced replays", strip, TextureOptions::LINEAR)
+    }
+
+    pub fn restart(&mut self) {
+        self.start = None;
     }
 
     pub fn draw(&mut self, ui: &Ui, area: Rect) {
-        let dpi = ui.ctx().pixels_per_point();
-        // Quantize the width in logical pixels to avoid recreating textures
-        // continuously during a native resize.
-        let units = ((area.width() / 5. - 3.) / 8.).floor() * 8.;
-        if units < 48. {
+        use super::style::{motion, px, r, rect, snap};
+        if !ui.is_rect_visible(area) || area.width() < 220. || area.height() < 74. {
             return;
         }
-        let width = (units * dpi).round().min(420.) as u32;
-        let height = (width as f32 * 232. / 420.).round() as u32;
-        let gap = (3. * dpi).round() as u32;
-        if width != self.width || self.texture.is_none() {
-            self.texture = Some(Self::build(ui.ctx(), width, height, gap));
-            self.width = width;
+        // For 100–125% desktops the smaller source is already larger than
+        // every rendered thumbnail. Upgrade once if the window crosses monitors.
+        let high = ui.ctx().pixels_per_point() > 1.25;
+        if self
+            .texture
+            .as_ref()
+            .is_none_or(|tex| high && tex.size()[0] < 7 * 256)
+        {
+            let frame = self
+                .ready
+                .take()
+                .filter(|image| !high || image.width() >= 7 * 256)
+                .unwrap_or_else(|| Self::decode(high));
+            self.texture = Some(
+                ui.ctx()
+                    .load_texture("Hangar", frame, TextureOptions::LINEAR),
+            );
         }
-        let Some(tex) = &self.texture else {
-            return;
+        let tex = self.texture.as_ref().unwrap();
+        let area = rect(ui, area);
+        let y = area.center().y;
+        let gap = px(ui, 3.);
+        let h = px(ui, ((area.height() - 2. * gap - 19.) / 3.).clamp(23., 72.));
+        let w = px(ui, (h * 16. / 9.).clamp(area.width() / 6.1, 128.));
+        let top = px(ui, y - 1.5 * h - gap + 2.);
+        let now = ui.input(|i| i.time);
+        let elapsed = (now - *self.start.get_or_insert(now)) as f32;
+        let playing = motion(ui);
+        // One short entrance. Once settled the playhead follows the pointer,
+        // with no frame timer or video decoder left running while idle.
+        let entrance = if playing {
+            (elapsed / 1.45).clamp(0., 1.)
+        } else {
+            1.
         };
-        let pos = area.center();
-        paint(ui, tex, pos, Color32::WHITE);
-        let x = (pos.x * dpi).round() / dpi;
-        let half = tex.size_vec2().y / dpi / 2.;
-        let y = pos.y - half - 9.;
-        let bar = (1.65 * dpi).round() / dpi;
-        let p = ui.painter();
-        p.rect_filled(
-            Rect::from_min_size(pos2(x - bar / 2., y + 4.), vec2(bar, half * 2. + 10.)),
-            0,
-            ACCENT,
+        let scrub = if playing {
+            ui.input(|i| i.pointer.hover_pos())
+                .filter(|p| area.contains(*p))
+        } else {
+            None
+        };
+        let pos = scrub.map(|p| ((p.x - area.left()) / area.width()).clamp(0.10, 0.94));
+        let hover = super::style::tween(ui, ui.id().with("scrub"), pos.is_some());
+        let last = ui.id().with("scrub-location");
+        if let Some(v) = pos {
+            ui.ctx().data_mut(|d| d.insert_temp(last, v));
+        }
+        let seek = ui.ctx().data(|d| d.get_temp::<f32>(last)).unwrap_or(0.56);
+        let origin = 0.56 - 0.31 * (1. - entrance).powi(3);
+        if entrance < 1. {
+            ui.ctx().request_repaint();
+        }
+        let cursor = origin + (seek - origin) * hover;
+        let rail = px(ui, area.left() + cursor * area.width());
+        let middle = area.center().x + (0.56 - cursor) * 0.43 * w;
+        let p = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
+
+        // Vertex alpha provides continuous light falloff across the joins.
+        let mut mesh = Mesh::with_texture(tex.id());
+        let uv_padding = vec2(0.5 / tex.size_vec2().x, 0.5 / tex.size_vec2().y);
+        for row in 0..3 {
+            for col in 0..7 {
+                let left = px(ui, middle + (col as f32 - 3.) * (w + gap) - w / 2.);
+                let y = top + row as f32 * (h + gap);
+                if left + w <= area.left() || left >= area.right() {
+                    continue;
+                }
+                let start = mesh.vertices.len() as u32;
+                for i in 0..=8 {
+                    let k = i as f32 / 8.;
+                    let x = left + k * w;
+                    let edge = ((x - area.left()).min(area.right() - x) / (area.width() * 0.22))
+                        .clamp(0., 1.);
+                    let a = edge * edge * (3. - 2. * edge);
+                    let strength = (if row == 1 { 0.98 } else { 0.84 }) * a;
+                    let u = (col as f32 + k) / 7. + uv_padding.x * (1. - k * 2.);
+                    for j in [0., 1.] {
+                        let k = (h / w * 16. / 9.).min(1.);
+                        let v =
+                            (row as f32 + 0.5 + (j - 0.5) * k) / 3. + uv_padding.y * (1. - j * 2.);
+                        mesh.vertices.push(epaint::Vertex {
+                            pos: pos2(x, y + h * j),
+                            uv: pos2(u, v),
+                            color: Color32::WHITE.gamma_multiply(strength),
+                        });
+                    }
+                    if i > 0 {
+                        let s = start + 2 * i;
+                        mesh.add_triangle(s - 2, s - 1, s);
+                        mesh.add_triangle(s, s - 1, s + 1);
+                    }
+                }
+            }
+        }
+        p.add(mesh);
+        let handle = snap(ui, pos2(rail, top - 10.));
+        let width = px(ui, 1.8);
+        let bar = rect(
+            ui,
+            r(rail - width / 2., top - 3., width, h * 3. + gap * 2. + 10.),
         );
+        p.rect_filled(
+            bar.expand2(vec2(px(ui, 1.), 0.)),
+            0,
+            Color32::from_black_alpha(78),
+        );
+        p.rect_filled(bar, 0, ACCENT);
         p.add(Shape::convex_polygon(
-            vec![
-                pos2(x - 5., y),
-                pos2(x + 5., y),
-                pos2(x + 5., y + 5.),
-                pos2(x, y + 10.),
-                pos2(x - 5., y + 5.),
-            ],
+            [(-6., 0.), (6., 0.), (6., 6.), (0., 12.), (-6., 6.)]
+                .into_iter()
+                .map(|(x, y)| handle + vec2(x, y))
+                .collect(),
             ACCENT,
             Stroke::NONE,
         ));

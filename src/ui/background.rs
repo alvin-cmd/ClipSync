@@ -4,13 +4,21 @@ use std::thread;
 type Scan = Result<[Status; 6]>;
 
 pub struct Startup {
-    config: thread::JoinHandle<Settings>,
+    config: thread::JoinHandle<(Settings, art::Timeline)>,
     scan: mpsc::Receiver<Scan>,
 }
 
 impl Startup {
     pub fn begin() -> Self {
-        let config = thread::spawn(Settings::load);
+        let config = thread::spawn(|| {
+            let settings = Settings::load();
+            let film = if settings.recorder.is_none() {
+                art::Timeline::preload()
+            } else {
+                art::Timeline::default()
+            };
+            (settings, film)
+        });
         let (send, scan) = mpsc::channel();
         thread::spawn(move || {
             let _ = send.send(recorder::try_detect());
@@ -18,8 +26,8 @@ impl Startup {
         Self { config, scan }
     }
 
-    pub(super) fn finish(self, ctx: &Context) -> (Settings, [Status; 6], Discovery) {
-        let config = self.config.join().unwrap_or_default();
+    pub(super) fn finish(self, ctx: &Context) -> (Settings, [Status; 6], Discovery, art::Timeline) {
+        let (config, film) = self.config.join().unwrap_or_default();
         let mut discovery = Discovery::default();
         let found = match self.scan.try_recv() {
             Ok(Ok(value)) => value,
@@ -36,7 +44,7 @@ impl Startup {
                 [Status::Missing; 6]
             }
         };
-        (config, found, discovery)
+        (config, found, discovery, film)
     }
 }
 
@@ -129,8 +137,10 @@ impl ClipSync {
     }
 
     pub(super) fn background(&mut self, ctx: &Context) {
-        let active = matches!(self.page, Page::Choose | Page::Setup | Page::Home)
-            && ctx.input(|i| i.focused && i.viewport().minimized != Some(true));
+        let active = matches!(
+            self.page,
+            Page::Choose | Page::Setup | Page::Home | Page::Room
+        ) && ctx.input(|i| i.focused && i.viewport().minimized != Some(true));
         if let Some(found) = self.discovery.poll(ctx, active) {
             self.detected = found;
             if self.page == Page::Choose
@@ -156,6 +166,38 @@ impl ClipSync {
                 }
                 Err(e) => self.error(e),
             }
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn failed_refresh_keeps_the_last_snapshot_and_user_choice() {
+        let ctx = Context::default();
+        let mut settings = Settings::default();
+        settings.select(Recorder::Medal);
+        let mut found = [Status::Missing; 6];
+        found[0] = Status::Running;
+        let mut app = ClipSync::init(&ctx, settings, found);
+        for success in [false, true] {
+            let (send, recv) = mpsc::channel();
+            app.discovery.pending = Some(recv);
+            for _ in 0..150 {
+                app.discovery.refresh(&ctx, true);
+            }
+            let mut next = found;
+            next.swap(0, 1);
+            let result = if success {
+                Ok(next)
+            } else {
+                Err(anyhow::anyhow!("Snapshot unavailable"))
+            };
+            send.send(result).unwrap();
+            app.background(&ctx);
+            assert_eq!(app.detected, if success { next } else { found });
+            assert_eq!(app.discovery.failed, !success);
+            assert_eq!(app.settings.recorder, Some(Recorder::Medal));
         }
     }
 }

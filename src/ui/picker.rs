@@ -12,28 +12,51 @@ impl ClipSync {
         let footer = b.bottom() - 84.;
         let grid_y = footer - 36. - (tile_h + gap) * (6 / cols) as f32 + gap;
         let scan_y = grid_y - 32.;
-        let center_y = (top + scan_y - 10.) / 2.;
-        label(
+        let center_y = (top + scan_y) / 2. - 4.;
+        let stage = r(x, top, w, scan_y - top);
+        if w >= 660. {
+            let width = (w - if w >= 865. { 358. } else { 317. }).min(700.);
+            let area = r(
+                b.right() - width + 22.,
+                top + 12.,
+                width,
+                scan_y - top - 35.,
+            );
+            light(
+                ui,
+                stage.expand2(vec2(48., 0.)),
+                area.center(),
+                vec2(width * 0.55, area.height() * 0.56),
+                Color32::from_rgba_unmultiplied(226, 101, 32, 28),
+            );
+            self.film.draw(ui, area);
+        }
+        let large = w >= 865.;
+        let first = self.previous.is_none();
+        if first && stage.height() >= 151. {
+            steps(ui, x, center_y - 56., false);
+        }
+        let title_y = center_y
+            - if first && stage.height() >= 151. {
+                11.
+            } else {
+                27.
+            };
+        heading(
             ui,
             x,
-            center_y - 30.,
+            title_y,
             "Choose your recorder",
-            strong(if w > 800. { 31. } else { 28. }),
-            FG,
+            if large { 34. } else { 29. },
         );
-        let desc = if w > 830. {
-            "One shortcut saves the same moment from\nevery player’s point of view."
-        } else {
-            "One shortcut saves the same moment\nfrom everyone’s point of view."
-        };
-        paragraph(ui, x, center_y + 4., 360., desc, SECONDARY);
-        if w >= 660. {
-            let width = (w - 364.).min((scan_y - top - 10.) * 2.45).min(496.);
-            self.film.draw(
-                ui,
-                r(b.right() - width + 6., top, width, scan_y - top - 12.),
-            );
-        }
+        paragraph(
+            ui,
+            x,
+            title_y + 26.,
+            if large { 333. } else { 298. },
+            "One shortcut saves the moment from every player’s point of view.",
+            SECONDARY,
+        );
         let count = self
             .detected
             .iter()
@@ -49,7 +72,18 @@ impl ClipSync {
                 n => format!("{n} apps detected"),
             }
         };
-        label(ui, x, scan_y, info, medium(14.), SECONDARY);
+        label(
+            ui,
+            x,
+            scan_y,
+            info,
+            medium(14.),
+            if self.discovery.failed {
+                ERROR
+            } else {
+                SECONDARY
+            },
+        );
         if action(
             ui,
             r(b.right() - 120., scan_y - 18., 130., 36.),
@@ -104,9 +138,19 @@ impl ClipSync {
             });
             let hover = tween(ui, hit.id.with("hover"), hit.hovered());
             let on = tween(ui, hit.id.with("selected"), selected);
-            let pressed = tween(ui, hit.id.with("pressed"), hit.is_pointer_button_down_on());
-            let surface = mix(mix(PANEL, HOVER, hover), WARM, on);
-            let edge = mix(mix(EDGE, OUTLINE, hover), ACCENT, on);
+            let pressed = if hit.is_pointer_button_down_on() {
+                1.
+            } else {
+                0.
+            };
+            let running = self.detected[i] == Status::Running;
+            let live = tween(ui, hit.id.with("running"), running);
+            let surface = mix(mix(mix(PANEL, SURFACE, live), HOVER, hover), WARM, on);
+            let edge = mix(
+                mix(mix(EDGE, OUTLINE, live * 0.68), QUIET, hover * 0.55),
+                ACCENT,
+                on,
+            );
             let stroke = hair(ui)
                 * (1.
                     + if ui.ctx().pixels_per_point() >= 1.2 {
@@ -114,6 +158,7 @@ impl ClipSync {
                     } else {
                         0.
                     });
+            lift(ui, tile, 9);
             ui.painter().rect(
                 tile,
                 9,
@@ -121,36 +166,56 @@ impl ClipSync {
                 Stroke::new(stroke, edge),
                 egui::StrokeKind::Inside,
             );
+            rim(
+                ui,
+                tile,
+                Color32::from_white_alpha(((17. + live * 11. + hover * 16.) * (1. - on)) as u8),
+            );
             focus(ui, tile, hit.has_focus());
             let small = tile_w < 250.;
             let cy = tile.center().y;
-            let tx = tile.left() + if small { 62. } else { 80. };
-            logo(
+            let tx = tile.left() + if small { 66. } else { 84. };
+            let logo_x = tile.left() + if small { 34. } else { 43. };
+            let brand = match app {
+                Recorder::Nvidia => [136, 203, 21],
+                Recorder::Discord => [96, 111, 255],
+                _ => [239, 239, 239],
+            };
+            light(
                 ui,
-                app,
-                pos2(tile.left() + if small { 32. } else { 42. }, cy),
-                if small { 30. } else { 36. },
+                tile.shrink(4.),
+                pos2(logo_x, cy),
+                vec2(42., tile_h * 0.49),
+                Color32::from_rgba_unmultiplied(
+                    brand[0],
+                    brand[1],
+                    brand[2],
+                    (live * 20. * (1. - on * 0.75)) as u8,
+                ),
             );
+            logo(ui, app, pos2(logo_x, cy), if small { 35. } else { 42. });
             label(
                 ui,
                 tx,
                 cy - 11.,
                 name,
-                medium(if tile_w < 270. { 14. } else { 15. }),
-                FG,
+                strong(if tile_w < 270. { 14. } else { 16. }),
+                mix(Color32::from_gray(220), FG, live.max(hover).max(on)),
             );
-            let running = self.detected[i] == Status::Running;
-            if running {
-                ui.painter()
-                    .circle_filled(snap(ui, pos2(tx + 3., cy + 13.)), 3.3, GREEN);
+            if live > 0. {
+                ui.painter().circle_filled(
+                    snap(ui, pos2(tx + 3., cy + 13.)),
+                    3.3,
+                    GREEN.gamma_multiply(live),
+                );
             }
             label(
                 ui,
-                tx + if running { 13. } else { 0. },
+                tx + live * 13.,
                 cy + 13.,
                 info,
                 font(13.),
-                if running { SECONDARY } else { QUIET },
+                mix(QUIET, Color32::from_gray(199), live),
             );
             if on > 0. {
                 let p = pos2(tile.right() - 16., tile.top() + 16.);

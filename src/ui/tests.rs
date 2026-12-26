@@ -1,6 +1,10 @@
 use super::*;
 use egui::{Event as Input, Key, Modifiers, PointerButton, RawInput};
 
+// The loopback resolver points to the last local host. Only tests that start
+// a Session need to reserve that address, including full-invite reconnects.
+static LOCAL_DISCOVERY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 struct Preview {
     app: ClipSync,
     ctx: Context,
@@ -129,10 +133,24 @@ fn all_pages_survive_resize_and_dpi_changes() {
     let mut settings = Settings::default();
     settings.select(Recorder::Nvidia);
     let mut view = Preview::with(settings);
+    view.app.room = Some(Welcome {
+        me: HOST_SLOT,
+        code: "A4N-J62".into(),
+        invite: String::new(),
+        members: (1..=8)
+            .map(|slot| shortroom::Member {
+                slot,
+                name: "W".repeat(18),
+                peer: String::new(),
+            })
+            .collect(),
+    });
+    view.app.removing = Some(2);
     for (width, height, scale) in [
         (520., 480., 1.),
         (685., 740., 1.25),
         (842., 564., 1.5),
+        (906., 552., 1.75),
         (1000., 640., 2.),
     ] {
         for page in [
@@ -170,6 +188,7 @@ impl Preview {
 }
 #[test]
 fn create_join_pause_leave_and_rejoin_via_full_invite() {
+    let _guard = LOCAL_DISCOVERY.lock().unwrap();
     let player = |name: &str| {
         let mut s = Settings {
             player: name.into(),
@@ -209,4 +228,48 @@ fn create_join_pause_leave_and_rejoin_via_full_invite() {
     host.click(110., 594.);
     assert_eq!(host.app.page, Page::Home);
     guest.wait_for(|a| a.page == Page::Home);
+}
+#[test]
+fn rapid_navigation_preserves_profile_and_reuses_textures() {
+    let mut profile = Settings::default();
+    profile.select(Recorder::Medal);
+    let mut view = Preview::with(profile);
+    view.ctx.style_mut(|s| s.animation_time = 0.);
+    let mut settled = None;
+    for iteration in 0..50 {
+        view.click(407., 205.);
+        assert_eq!(view.app.page, Page::Choose);
+        view.click(512., 352.);
+        assert_eq!(view.app.settings.recorder, Some(Recorder::Discord));
+        view.click(84., 592.);
+        assert_eq!(view.app.page, Page::Home);
+        assert!(view.app.transition.is_none());
+        assert_eq!(view.app.settings.recorder, Some(Recorder::Medal));
+        assert!(view.app.session.is_none());
+        let count = view.ctx.tex_manager().read().num_allocated();
+        if iteration > 3 {
+            assert_eq!(count, *settled.get_or_insert(count));
+        }
+    }
+}
+
+#[test]
+fn creating_and_ending_three_rooms_does_not_restore_old_events() {
+    let _guard = LOCAL_DISCOVERY.lock().unwrap();
+    let mut settings = Settings {
+        player: "Ivy".into(),
+        ..Settings::default()
+    };
+    settings.select(Recorder::Other);
+    settings.key = "Alt+F8".into();
+    let mut client = Preview::with(settings);
+    for _ in 0..3 {
+        client.click(560., 285.);
+        client.wait_for(|a| a.page == Page::Room);
+        client.click(102., 594.);
+        assert!(client.app.session.is_none());
+        assert!(client.app.room.is_none());
+        client.frame(vec![]);
+        assert_eq!(client.app.page, Page::Home);
+    }
 }

@@ -1,10 +1,10 @@
 use super::art::{Glyph, icon};
 use eframe::egui::*;
 
-pub const BASE: Color32 = Color32::from_rgb(17, 18, 20);
-pub const PANEL: Color32 = Color32::from_rgb(24, 25, 28);
-pub const SURFACE: Color32 = Color32::from_rgb(29, 31, 34);
-pub const HOVER: Color32 = Color32::from_rgb(37, 39, 43);
+pub const BASE: Color32 = Color32::from_rgb(17, 17, 19);
+pub const PANEL: Color32 = Color32::from_rgb(27, 27, 30);
+pub const SURFACE: Color32 = Color32::from_rgb(34, 34, 37);
+pub const HOVER: Color32 = Color32::from_rgb(43, 43, 46);
 pub const RECESS: Color32 = Color32::from_rgb(15, 16, 18);
 pub const FG: Color32 = Color32::from_rgb(245, 245, 246);
 pub const SECONDARY: Color32 = Color32::from_rgb(177, 181, 190);
@@ -14,7 +14,7 @@ pub const OUTLINE: Color32 = Color32::from_rgb(64, 67, 73);
 pub const ACCENT: Color32 = Color32::from_rgb(255, 132, 57);
 pub const GREEN: Color32 = Color32::from_rgb(94, 201, 146);
 pub const ERROR: Color32 = Color32::from_rgb(255, 136, 116);
-pub const WARM: Color32 = Color32::from_rgb(40, 32, 27);
+pub const WARM: Color32 = Color32::from_rgb(48, 36, 29);
 
 pub fn setup(ctx: &Context) {
     ctx.set_theme(Theme::Dark);
@@ -36,6 +36,11 @@ pub fn setup(ctx: &Context) {
             FontFamily::Name("semibold".into()),
             "Inter Semibold",
             include_bytes!("../../assets/fonts/Inter-SemiBold.ttf").as_slice(),
+        ),
+        (
+            FontFamily::Name("display".into()),
+            "Geist Bold",
+            include_bytes!("../../assets/fonts/Geist-Bold.ttf").as_slice(),
         ),
     ] {
         defs.font_data
@@ -93,7 +98,10 @@ pub fn medium(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("medium".into()))
 }
 pub fn strong(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("semibold".into()))
+    FontId::new(
+        size,
+        FontFamily::Name(if size >= 19. { "display" } else { "semibold" }.into()),
+    )
 }
 pub fn px(ui: &Ui, v: f32) -> f32 {
     let p = ui.ctx().pixels_per_point();
@@ -122,7 +130,60 @@ pub fn box_at(ui: &Ui, area: Rect, rad: u8, fill: Color32, border: Color32) {
     );
 }
 pub fn frame(ui: &Ui, area: Rect, fill: Color32, edge: Color32) {
+    if fill == PANEL || fill == SURFACE {
+        lift(ui, area, 8);
+    }
     box_at(ui, area, 8, fill, edge);
+    if fill == PANEL || fill == SURFACE {
+        rim(ui, area, Color32::from_white_alpha(12));
+    }
+}
+
+pub fn lift(ui: &Ui, area: Rect, radius: u8) {
+    let shadow = epaint::Shadow {
+        offset: [0, 3],
+        blur: 8,
+        spread: 0,
+        color: Color32::from_black_alpha(42),
+    };
+    ui.painter().add(shadow.as_shape(rect(ui, area), radius));
+}
+pub fn rim(ui: &Ui, area: Rect, color: Color32) {
+    ui.painter().rect_filled(
+        rect(
+            ui,
+            r(area.left() + 7., area.top(), area.width() - 14., hair(ui)),
+        ),
+        0,
+        color,
+    );
+}
+/// A broad ellipse with a transparent edge. Only the center receives the
+/// tint. The stage and recorder tiles use the same material at two scales.
+pub fn light(ui: &Ui, area: Rect, center: Pos2, radius: Vec2, color: Color32) {
+    if color.a() == 0 {
+        return;
+    }
+    let mut m = Mesh::default();
+    m.colored_vertex(center, color);
+    for i in 0..=32 {
+        let offset = Vec2::angled(std::f32::consts::TAU * i as f32 / 32.) * radius;
+        m.colored_vertex(center + offset, Color32::TRANSPARENT);
+        if i > 0 {
+            m.add_triangle(0, i, i + 1);
+        }
+    }
+    ui.painter()
+        .with_clip_rect(area.intersect(ui.clip_rect()))
+        .add(m);
+}
+
+pub fn heading(ui: &Ui, x: f32, y: f32, title: &str, size: f32) {
+    let mut job = text::LayoutJob::simple_singleline(title.to_string(), strong(size), FG);
+    job.sections[0].format.extra_letter_spacing = -size * 0.035;
+    let g = ui.painter().layout_job(job);
+    ui.painter()
+        .galley(snap(ui, pos2(x, y - g.size().y / 2.)), g, FG);
 }
 pub fn label(ui: &Ui, x: f32, y: f32, text: impl ToString, face: FontId, color: Color32) {
     let g = ui.painter().layout_no_wrap(text.to_string(), face, color);
@@ -194,7 +255,11 @@ pub fn action(ui: &mut Ui, area: Rect, title: &str, kind: Kind, glyph: Option<Gl
     );
     hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, title));
     let hot = tween(ui, hit.id.with("hot"), enabled && hit.hovered());
-    let press = tween(ui, hit.id.with("down"), hit.is_pointer_button_down_on());
+    let press = if hit.is_pointer_button_down_on() {
+        1.
+    } else {
+        0.
+    };
     let primary = tween(ui, hit.id.with("on"), kind == Primary);
     let (fill, color, border) = match kind {
         Primary | Disabled => {
@@ -225,6 +290,9 @@ pub fn action(ui: &mut Ui, area: Rect, title: &str, kind: Kind, glyph: Option<Gl
         ),
     };
     frame(ui, area, fill, border);
+    if kind == Primary {
+        rim(ui, area, Color32::from_white_alpha(56));
+    }
     focus(ui, area, hit.has_focus());
     let text = ui.painter().layout_no_wrap(
         title.into(),
@@ -427,7 +495,12 @@ pub fn shortcut_field(ui: &mut Ui, area: Rect, id: &str, value: &mut String) -> 
         )
     });
     let hot = hit.hovered() || hit.has_focus();
-    frame(ui, area, RECESS, if hot { QUIET } else { OUTLINE });
+    frame(
+        ui,
+        area,
+        RECESS,
+        mix(OUTLINE, QUIET, tween(ui, hit.id.with("hover"), hot)),
+    );
     let cy = area.center().y;
     let x = area.left() + 11.0;
     if value.is_empty() {
@@ -456,4 +529,20 @@ pub fn shortcut_field(ui: &mut Ui, area: Rect, id: &str, value: &mut String) -> 
         ui.ctx().request_repaint();
     }
     false
+}
+pub fn steps(ui: &Ui, x: f32, y: f32, second: bool) {
+    for i in 0..2 {
+        let start = pos2(x + i as f32 * 20., y);
+        let color = if i == 0 || second { ACCENT } else { OUTLINE };
+        ui.painter().add(Shape::convex_polygon(
+            [(-1., 3.), (2., -3.), (18., -3.), (15., 3.)]
+                .into_iter()
+                .map(|(x, y)| snap(ui, start + vec2(x, y)))
+                .collect(),
+            color,
+            Stroke::NONE,
+        ));
+    }
+    let text = if second { "Step 2 of 2" } else { "Step 1 of 2" };
+    label(ui, x + 48., y, text, medium(13.), SECONDARY);
 }

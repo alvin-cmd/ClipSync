@@ -53,6 +53,8 @@ pub struct ClipSync {
     discovery: Discovery,
     saving: Option<mpsc::Receiver<Result<()>>>,
     removing: Option<u8>,
+    roster: room::Roster,
+    feedback: Option<Instant>,
 }
 impl ClipSync {
     pub fn new(
@@ -61,9 +63,10 @@ impl ClipSync {
         startup: Startup,
     ) -> Result<Self> {
         window::install(cc)?;
-        let (settings, found, discovery) = startup.finish(&cc.egui_ctx);
+        let (settings, found, discovery, film) = startup.finish(&cc.egui_ctx);
         let mut app = Self::init(&cc.egui_ctx, settings, found);
         app.discovery = discovery;
+        app.film = film;
         app.tray = Some(Tray::new(cc, icon)?);
         Ok(app)
     }
@@ -98,6 +101,8 @@ impl ClipSync {
             discovery: Default::default(),
             saving: None,
             removing: None,
+            roster: Default::default(),
+            feedback: None,
         }
     }
 
@@ -174,6 +179,11 @@ impl ClipSync {
     }
 
     fn go(&mut self, page: Page) {
+        if page == Page::Choose {
+            self.film.restart();
+        }
+        self.feedback = None;
+        self.roster = room::Roster::default();
         self.page = page;
         self.transition = Some(Instant::now());
         self.message = None;
@@ -278,10 +288,12 @@ impl ClipSync {
                         match event {
                             Event::Members(members) => {
                                 self.removing = None;
+                                self.roster.changed(&room.members, &members);
                                 room.members = members;
                             }
                             Event::Locked(locked) => self.locked = locked,
                             Event::Busy => {
+                                self.feedback = Some(Instant::now());
                                 self.message = Some((
                                     "Already requested a clip. Wait three seconds.".into(),
                                     false,
@@ -293,12 +305,16 @@ impl ClipSync {
                                     .iter()
                                     .find(|m| m.slot == slot)
                                     .map_or("A player", |m| m.name.as_str());
+                                self.feedback = Some(Instant::now());
                                 self.message = Some((format!("{player} requested a clip."), false));
                             }
                         }
                     }
                 }
-                Update::Message(msg) => self.message = Some((msg, false)),
+                Update::Message(msg) => {
+                    self.feedback = Some(Instant::now());
+                    self.message = Some((msg, false));
+                }
                 Update::Failed(msg) => self.message = Some((msg, true)),
                 Update::Closed(reason) => {
                     self.leave();

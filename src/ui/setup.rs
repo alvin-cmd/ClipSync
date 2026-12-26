@@ -7,8 +7,15 @@ impl ClipSync {
         let top = area.top();
         let short = area.height() < 160.;
         let y = top + if short { 38. } else { 48. };
-        logo(ui, app, pos2(x + 20., y), 36.);
-        label(ui, x + 56., y - 10., app.name(), strong(16.), FG);
+        light(
+            ui,
+            area.shrink(2.),
+            pos2(x + 20., y),
+            vec2(65., 51.),
+            Color32::from_white_alpha(7),
+        );
+        logo(ui, app, pos2(x + 20., y), 39.);
+        label(ui, x + 60., y - 10., app.name(), strong(16.), FG);
         let running = self.detected[app as usize] == Status::Running;
         let info = match (app, self.detected[app as usize]) {
             (Recorder::Other, _) => "Custom hotkey",
@@ -18,11 +25,11 @@ impl ClipSync {
         };
         if running {
             ui.painter()
-                .circle_filled(pos2(x + 60., y + 13.), 3., GREEN);
+                .circle_filled(pos2(x + 64., y + 13.), 3., GREEN);
         }
         label(
             ui,
-            x + 56. + if running { 14. } else { 0. },
+            x + 60. + if running { 14. } else { 0. },
             y + 13.,
             info,
             font(13.),
@@ -83,7 +90,7 @@ impl ClipSync {
         } else {
             b.width()
         };
-        label(
+        heading(
             ui,
             b.left(),
             top + 45.,
@@ -92,9 +99,11 @@ impl ClipSync {
             } else {
                 "Set your shortcuts"
             },
-            strong(30.),
-            FG,
+            31.,
         );
+        if self.previous.is_none() {
+            steps(ui, b.right() - 119., top + 45., true);
+        }
         let left = r(b.left(), top + 92., pane_w, if wide { 276. } else { 148. });
         self.recorder_info(ui, left, app, true);
         let x = if wide { left.right() + 40. } else { b.left() };
@@ -164,7 +173,7 @@ impl ClipSync {
                 end.saturating_duration_since(Instant::now()).as_secs() + 1
             )
         } else {
-            "Tests your recorder after a 4-second delay.".into()
+            "You’ll have 4 seconds to switch to your game.".into()
         };
         let text = if self.countdown.is_some() {
             "Cancel test"
@@ -220,7 +229,7 @@ impl ClipSync {
                 if obs {
                     "The group shortcut is active only while you’re in a lobby."
                 } else {
-                    "Match the save shortcut in your recorder. Other apps using the same shortcut can also respond."
+                    "Choose a unique shortcut. Other apps can respond if they use the same one."
                 },
                 QUIET,
             );
@@ -277,7 +286,7 @@ impl ClipSync {
                 })
             .max(0.)
                 / 2.;
-        label(ui, x, y + 45., "Play together", strong(30.), FG);
+        heading(ui, x, y + 45., "Play together", 32.);
         let panel = r(
             x,
             y + 92.,
@@ -313,7 +322,13 @@ impl ClipSync {
             ui,
             r(nx, ny + 100., 164., 44.),
             "Create lobby",
-            if named { Primary } else { Disabled },
+            if !named {
+                Disabled
+            } else if self.invite.value().is_some() {
+                Normal
+            } else {
+                Primary
+            },
             Some(Glyph::Plus),
         );
         if host {
@@ -350,7 +365,7 @@ impl ClipSync {
             Glyph::Users,
             pos2(left + 10., text_y - 11.),
             21.,
-            SECONDARY,
+            ACCENT,
         );
         label(
             ui,
@@ -422,7 +437,7 @@ impl ClipSync {
             ui,
             x + 32.,
             fy + 25.,
-            "Only join people you trust. Anyone in a lobby can request a clip.",
+            "Only join people you trust. Any player can request a clip.",
             font(13.),
             SECONDARY,
         );
@@ -430,7 +445,7 @@ impl ClipSync {
             ui,
             x + 32.,
             fy + 46.,
-            "Invites use public discovery and relays. Videos stay on your PC.",
+            "Invites use public discovery and relays. Clips stay local.",
             font(13.),
             QUIET,
         );
