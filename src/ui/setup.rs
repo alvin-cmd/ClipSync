@@ -45,7 +45,7 @@ impl ClipSync {
             Glyph::Settings,
         ) {
             self.previous = Some(self.settings.clone());
-            self.detected = recorder::detect();
+            self.discovery.refresh(ui.ctx(), false);
             self.go(Page::Choose);
         }
         let split = top + if short { 73. } else { 88. };
@@ -75,7 +75,7 @@ impl ClipSync {
         };
         let wide = b.width() >= 740.;
         let obs = app == Recorder::Obs;
-        let busy = self.countdown.is_some() || self.testing.is_some();
+        let busy = self.countdown.is_some() || self.testing.is_some() || self.saving.is_some();
         let top = b.top() + (b.height() - if wide { 540. } else { 686. }).max(0.) / 2.;
         let footer = b.bottom() - 84.;
         let pane_w = if wide {
@@ -177,7 +177,7 @@ impl ClipSync {
             ui,
             r(x, y + 202., 132., 40.),
             text,
-            if route.is_ok() && self.testing.is_none() {
+            if route.is_ok() && self.testing.is_none() && self.saving.is_none() {
                 Normal
             } else {
                 Disabled
@@ -238,7 +238,11 @@ impl ClipSync {
         if button(
             ui,
             r(b.right() - 152., footer + 20., 152., 44.),
-            "Save settings",
+            if self.saving.is_some() {
+                "Saving…"
+            } else {
+                "Save settings"
+            },
             if !busy && route.is_ok() {
                 Primary
             } else {
@@ -250,13 +254,7 @@ impl ClipSync {
             if let recorder::Target::Keys(_, key) = target {
                 self.settings.key = key.to_string();
             }
-            match self.settings.save() {
-                Ok(()) => {
-                    self.previous = None;
-                    self.go(Page::Home);
-                }
-                Err(e) => self.error(e),
-            }
+            self.save_settings(ui.ctx());
         }
     }
 

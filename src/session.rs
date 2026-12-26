@@ -1,14 +1,16 @@
-use crate::lobby::{Action, Event, Lobby, Welcome};
+use crate::lobby::{Action, COOLDOWN, Event, Lobby, Welcome, nickname};
 use crate::recorder::{Settings, Target};
 use crate::shortcut::Binding;
-use anyhow::{Result, bail};
+use anyhow::{Result, bail, ensure};
 use eframe::egui;
+use std::collections::VecDeque;
 use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
     mpsc,
 };
 use std::thread;
+use std::time::{Duration, Instant};
 
 pub enum Update {
     Joined(Welcome),
@@ -18,150 +20,352 @@ pub enum Update {
     Closed(String),
 }
 
+// A hidden tray window may go a whole game without drawing. Retain the latest
+// snapshot of each type, in arrival order, without blocking the network or
+// recorder threads on a repaint.
+impl Update {
+    fn replaces(&self, other: &Self) -> bool {
+        use Update::*;
+        matches!(
+            (self, other),
+            (Joined(_), Joined(_))
+                | (Closed(_), Closed(_))
+                | (Room(Event::Members(_)), Room(Event::Members(_)))
+                | (Room(Event::Locked(_)), Room(Event::Locked(_)))
+                | (
+                    Room(Event::Save(_) | Event::Busy) | Message(_) | Failed(_),
+                    Room(Event::Save(_) | Event::Busy) | Message(_) | Failed(_)
+                )
+        )
+    }
+}
+
 #[derive(Clone)]
 struct Feed {
-    tx: mpsc::Sender<Update>,
+    updates: Arc<Mutex<VecDeque<Update>>>,
     ctx: egui::Context,
 }
 impl Feed {
     fn post(&self, event: Update) {
-        if self.tx.send(event).is_ok() {
+        let mut updates = self.updates.lock().unwrap();
+        let wake = updates.is_empty();
+        updates.retain(|prev| !event.replaces(prev));
+        updates.push_back(event);
+        drop(updates);
+        if wake {
             self.ctx.request_repaint();
         }
     }
 }
 
+// Pause invalidates work already queued or waiting on the recorder. Resuming
+// cannot make an earlier request valid again, even if both clicks are fast.
+#[derive(Default)]
+struct State {
+    closed: AtomicBool,
+    epoch: AtomicUsize,
+}
+impl State {
+    fn live(&self) -> bool {
+        !self.closed.load(Ordering::Acquire)
+    }
+
+    fn ticket(&self) -> Option<usize> {
+        let epoch = self.epoch.load(Ordering::Acquire);
+        (epoch.is_multiple_of(2) && self.live()).then_some(epoch)
+    }
+
+    fn set_armed(&self, enabled: bool) {
+        // The UI owns pause/resume. The other threads only read the epoch.
+        if self.epoch.load(Ordering::Acquire).is_multiple_of(2) != enabled {
+            self.epoch.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+}
+
+struct Command {
+    action: Action,
+    epoch: Option<usize>,
+    sent: Instant,
+}
+
+impl Command {
+    fn new(action: Action, state: &State) -> Self {
+        Self {
+            action,
+            epoch: state.ticket(),
+            sent: Instant::now(),
+        }
+    }
+
+    fn valid(&self, state: &State) -> bool {
+        state.live()
+            && (!matches!(self.action, Action::Clip)
+                || self.epoch.is_some()
+                    && self.epoch == state.ticket()
+                    && self.sent.elapsed() < Duration::from_millis(500))
+    }
+}
+
+// A canceled lookup may still be unwinding inside the network library. Bound
+// that work even when someone clicks Join and Cancel repeatedly while offline.
+static OPENING: AtomicUsize = AtomicUsize::new(0);
+
+struct Opening;
+impl Opening {
+    fn acquire() -> Result<Self> {
+        let pending = OPENING.fetch_add(1, Ordering::AcqRel);
+        // Release the slot on the error path as well as after a normal join.
+        let opening = Self;
+        ensure!(
+            pending < 2,
+            "Previous connection attempts are finishing. Try again shortly."
+        );
+        Ok(opening)
+    }
+}
+impl Drop for Opening {
+    fn drop(&mut self) {
+        OPENING.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 pub struct Session {
-    tx: mpsc::SyncSender<Action>,
-    pub rx: mpsc::Receiver<Update>,
-    /// Cancellation is independent of the control queue, including while joining.
-    alive: Arc<AtomicBool>,
-    armed: Arc<AtomicBool>,
+    tx: mpsc::SyncSender<Command>,
+    updates: Arc<Mutex<VecDeque<Update>>>,
+    state: Arc<State>,
 }
 
 impl Session {
     pub fn start(ctx: &egui::Context, settings: Settings, invite: Option<String>) -> Result<Self> {
+        nickname(&settings.player)?;
         let (group, target) = settings.route()?;
+        let opening = Opening::acquire()?;
         let (tx, commands) = mpsc::sync_channel(8);
-        let (events, rx) = mpsc::channel();
         let feed = Feed {
-            tx: events,
+            updates: Arc::default(),
             ctx: ctx.clone(),
         };
+        let state = Arc::new(State::default());
         let this = Self {
             tx: tx.clone(),
-            rx,
-            alive: Arc::new(AtomicBool::new(true)),
-            armed: Arc::new(AtomicBool::new(true)),
+            updates: feed.updates.clone(),
+            state: state.clone(),
         };
-        let alive = this.alive.clone();
-        let armed = this.armed.clone();
         thread::Builder::new().name("lobby".into()).spawn(move || {
             let run = || -> Result<()> {
-                let (mut lobby, welcome) = Lobby::open(&settings.player, invite.as_deref())?;
-                if !alive.load(Ordering::Acquire) {
+                if !state.live() {
                     return Ok(());
                 }
-                let enabled = armed.clone();
+                #[cfg(not(test))]
+                settings.save()?;
+                let (lobby, welcome) =
+                    Lobby::open(&settings.player, invite.as_deref(), || state.live())?;
+                drop(opening);
+                if !state.live() {
+                    return Ok(());
+                }
+                let lobby = Arc::new(lobby);
+                let enabled = state.clone();
                 let _binding = if cfg!(test) {
                     None
                 } else {
                     Some(Binding::start(group, move || {
-                        if enabled.load(Ordering::Acquire) {
-                            let _ = tx.try_send(Action::Clip);
+                        if enabled.ticket().is_some() {
+                            let _ = tx.try_send(Command::new(Action::Clip, &enabled));
                         }
                     })?)
                 };
-                let output = start_output(target, alive.clone(), armed.clone(), feed.clone())?;
-                feed.post(Update::Joined(welcome));
-                let dispatch = |event: Event| {
-                    if !alive.load(Ordering::Acquire) {
-                        return;
-                    }
-                    if let Event::Save(_) = event {
-                        if !armed.load(Ordering::Acquire) {
-                            return;
-                        }
-                        if output.try_send(()).is_err() {
-                            feed.post(Update::Failed("Recorder is busy. Request skipped.".into()));
-                            return;
-                        }
-                    }
-                    feed.post(Update::Room(event));
+                let dispatch = Dispatch {
+                    state: state.clone(),
+                    recorder: start_output(target, state.clone(), feed.clone())?,
+                    feed: feed.clone(),
                 };
-                while alive.load(Ordering::Acquire) {
-                    if let Ok(command) = commands.try_recv()
-                        && (!matches!(command, Action::Clip) || armed.load(Ordering::Acquire))
-                    {
-                        match lobby.action(command) {
-                            Ok(Some(event)) => dispatch(event),
-                            Ok(None) => {}
-                            Err(e) => feed.post(Update::Failed(format!("{e:#}"))),
+
+                // A slow guest request can wait up to two seconds for a reply.
+                // Keep receiving the host's ordered save notices in the meantime.
+                let weak = Arc::downgrade(&lobby);
+                let out = dispatch.clone();
+                thread::Builder::new()
+                    .name("lobby-controls".into())
+                    .spawn(move || {
+                        let mut last: Option<Instant> = None;
+                        for cmd in commands {
+                            let Some(room) = weak.upgrade() else { break };
+                            if !cmd.valid(&out.state) {
+                                continue;
+                            }
+                            if matches!(cmd.action, Action::Clip) {
+                                if last.is_some_and(|then| {
+                                    cmd.sent.saturating_duration_since(then) < COOLDOWN
+                                }) {
+                                    out.event(Event::Busy);
+                                    continue;
+                                }
+                                last = Some(cmd.sent);
+                            }
+                            match room.action(cmd.action) {
+                                Ok(Some(event)) => out.event(event),
+                                Ok(None) => {}
+                                Err(e) => out.feed.post(Update::Failed(e.to_string())),
+                            }
                         }
-                    }
-                    if let Some(event) = lobby.next_event()? {
-                        dispatch(event);
+                    })?;
+                feed.post(Update::Joined(welcome));
+                while state.live() {
+                    if let Some(event) = lobby.next_event(|| state.live())? {
+                        dispatch.event(event);
                     }
                 }
                 Ok(())
             };
             let result = run();
-            alive.store(false, Ordering::Release);
+            state.closed.store(true, Ordering::Release);
             if let Err(e) = result {
-                feed.post(Update::Closed(format!("{e:#}")));
+                feed.post(Update::Closed(e.to_string()));
             }
         })?;
         Ok(this)
     }
 
+    pub fn next_update(&self) -> Option<Update> {
+        self.updates.lock().unwrap().pop_front()
+    }
+
     pub fn command(&self, action: Action) -> Result<()> {
-        if self.tx.try_send(action).is_err() {
+        let cmd = Command::new(action, &self.state);
+        ensure!(
+            cmd.valid(&self.state),
+            "Clipping is paused or the lobby has closed."
+        );
+        if self.tx.try_send(cmd).is_err() {
             bail!("The lobby is busy. Try again.");
         }
         Ok(())
     }
 
     pub fn armed(&self) -> bool {
-        self.armed.load(Ordering::Acquire)
+        self.state.ticket().is_some()
     }
     pub fn set_armed(&self, enabled: bool) {
-        self.armed.store(enabled, Ordering::Release);
+        self.state.set_armed(enabled);
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        self.set_armed(false);
-        self.alive.store(false, Ordering::Release);
+        self.state.closed.store(true, Ordering::Release);
     }
 }
 
-// Recorder I/O (notably a slow OBS connection) must never block room traffic.
-// A zero-capacity channel deliberately drops saves instead of replaying them later.
-fn start_output(
-    target: Target,
-    alive: Arc<AtomicBool>,
-    armed: Arc<AtomicBool>,
+#[derive(Clone)]
+struct Dispatch {
+    state: Arc<State>,
+    recorder: Output,
     feed: Feed,
-) -> Result<mpsc::SyncSender<()>> {
-    let (tx, jobs) = mpsc::sync_channel(0);
-    let (init, started) = mpsc::sync_channel(0);
+}
+impl Dispatch {
+    fn event(&self, event: Event) {
+        if !self.state.live() {
+            return;
+        }
+        if let Event::Save(_) = event {
+            let Some(epoch) = self.state.ticket() else {
+                return;
+            };
+            self.feed.post(Update::Room(event));
+            if self.recorder.busy.swap(true, Ordering::AcqRel)
+                || self.recorder.tx.try_send(epoch).is_err()
+            {
+                self.feed
+                    .post(Update::Failed("Recorder is busy. Request skipped.".into()));
+            }
+            return;
+        }
+        self.feed.post(Update::Room(event));
+    }
+}
+
+// The first job may arrive before the worker gets its first timeslice.
+// Reserve exactly one in-flight save, including time spent waiting on OBS.
+#[derive(Clone)]
+struct Output {
+    tx: mpsc::SyncSender<usize>,
+    busy: Arc<AtomicBool>,
+}
+
+fn start_output(target: Target, state: Arc<State>, feed: Feed) -> Result<Output> {
+    let (tx, jobs) = mpsc::sync_channel(1);
+    let output = Output {
+        tx,
+        busy: Arc::default(),
+    };
+    let busy = output.busy.clone();
     thread::Builder::new()
         .name("local-recorder".into())
         .spawn(move || {
-            let _ = init.send(());
-            while jobs.recv().is_ok() {
-                if !alive.load(Ordering::Acquire) {
-                    break;
+            for epoch in jobs {
+                let active = || state.ticket() == Some(epoch);
+                if active() {
+                    let result = target.trigger_while(active);
+                    if active() {
+                        feed.post(match result {
+                            Ok(text) => Update::Message(text),
+                            Err(e) => Update::Failed(format!("{e:#}")),
+                        });
+                    }
                 }
-                if armed.load(Ordering::Acquire) {
-                    feed.post(match target.trigger() {
-                        Ok(text) => Update::Message(text),
-                        Err(e) => Update::Failed(format!("{e:#}")),
-                    });
-                }
+                busy.store(false, Ordering::Release);
             }
         })?;
-    started.recv()?;
-    Ok(tx)
+    Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_or_pausing_invalidates_queued_work() {
+        let state = State::default();
+        let pending = Command::new(Action::Clip, &state);
+        assert!(pending.valid(&state));
+        state.set_armed(false);
+        assert!(!pending.valid(&state));
+        assert!(Command::new(Action::Lock(true), &state).valid(&state));
+        state.set_armed(true);
+        assert!(!pending.valid(&state));
+        let mut stale = Command::new(Action::Clip, &state);
+        stale.sent -= Duration::from_secs(2);
+        assert!(!stale.valid(&state));
+        let fresh = Command::new(Action::Clip, &state);
+        assert!(fresh.valid(&state));
+        state.closed.store(true, Ordering::Release);
+        assert!(!fresh.valid(&state));
+        assert!(!Command::new(Action::Lock(false), &state).valid(&state));
+    }
+    #[test]
+    fn hidden_window_keeps_only_the_latest_state() {
+        let feed = Feed {
+            updates: Arc::default(),
+            ctx: egui::Context::default(),
+        };
+        for i in 0..10_000 {
+            feed.post(Update::Room(Event::Members(vec![])));
+            feed.post(Update::Room(Event::Locked(i % 2 == 0)));
+            feed.post(Update::Room(Event::Save(1)));
+            feed.post(Update::Message(i.to_string()));
+        }
+        let mut pending = feed.updates.lock().unwrap();
+        assert_eq!(pending.len(), 3);
+        assert!(matches!(
+            pending.pop_front(),
+            Some(Update::Room(Event::Members(_)))
+        ));
+        assert!(matches!(
+            pending.pop_front(),
+            Some(Update::Room(Event::Locked(false)))
+        ));
+        assert!(matches!(pending.pop_front(), Some(Update::Message(s)) if s == "9999"));
+    }
 }

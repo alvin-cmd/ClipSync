@@ -25,9 +25,10 @@ const MODS: [(u32, u16, &str); 3] = [
 impl FromStr for Shortcut {
     type Err = anyhow::Error;
     fn from_str(text: &str) -> Result<Self> {
+        ensure!(text.len() <= 64, "Choose one shortcut, such as Alt+C.");
         let mut mods = 0;
         let mut parts = text.split('+').map(str::trim);
-        let last = parts.next_back().unwrap_or_default().to_ascii_uppercase();
+        let last = parts.next_back().unwrap_or_default();
         for part in parts {
             let Some(&(flag, _, _)) = MODS.iter().find(|x| part.eq_ignore_ascii_case(x.2)) else {
                 bail!("Use Ctrl, Alt or Shift before the key.");
@@ -40,8 +41,11 @@ impl FromStr for Shortcut {
                 mods & (MOD_CONTROL | MOD_ALT) != 0,
                 "Add Ctrl or Alt to a letter or number."
             );
-            u16::from(last.as_bytes()[0])
-        } else if let Some(n) = last.strip_prefix('F').and_then(|n| n.parse::<u16>().ok())
+            u16::from(last.as_bytes()[0].to_ascii_uppercase())
+        } else if let Some(n) = last
+            .strip_prefix(['F', 'f'])
+            .filter(|n| !n.starts_with('0'))
+            .and_then(|n| n.parse::<u16>().ok())
             && (1..=24).contains(&n)
         {
             VK_F1 + n - 1
@@ -49,8 +53,8 @@ impl FromStr for Shortcut {
             bail!("Use F1–F24 or a shortcut such as Alt+C.");
         };
         ensure!(
-            !(mods & MOD_ALT != 0 && key == VK_F4),
-            "Alt+F4 closes windows."
+            !(mods & (MOD_ALT | MOD_CONTROL) != 0 && key == VK_F4),
+            "Alt+F4 and Ctrl+F4 can close windows."
         );
         ensure!(
             !(mods & MOD_CONTROL != 0 && matches!(key, 0x57 | 0x51)),
@@ -87,37 +91,41 @@ impl Shortcut {
         Ok(())
     }
 
-    fn sequence(self) -> Vec<(u16, bool)> {
-        let mut keys = Vec::with_capacity(4);
-        for (flag, key, _) in MODS {
-            if self.modifiers & flag != 0 {
-                keys.push(key);
-            }
-        }
-        keys.push(self.key);
-        keys.iter()
-            .map(|&k| (k, false))
-            .chain(keys.iter().rev().map(|&k| (k, true)))
-            .collect()
+    fn sequence(self) -> impl Iterator<Item = (u16, bool)> {
+        let keys = MODS
+            .into_iter()
+            .filter_map(move |(flag, key, _)| (self.modifiers & flag != 0).then_some(key))
+            .chain(std::iter::once(self.key));
+        keys.clone()
+            .map(|key| (key, false))
+            .chain(keys.rev().map(|key| (key, true)))
     }
 
-    pub fn send(self) -> Result<()> {
+    pub fn send(self, verify: impl FnOnce() -> Result<()>) -> Result<()> {
+        ensure!(!cfg!(test), "Keyboard output is disabled during tests.");
+        let held = || {
+            [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN, self.key]
+                .into_iter()
+                .any(|k| unsafe { GetAsyncKeyState(i32::from(k)) } < 0)
+        };
         // Avoid mixing a save shortcut with modifiers still held in the game.
         let until = Instant::now() + Duration::from_millis(650);
-        while [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN, self.key]
-            .into_iter()
-            .any(|k| unsafe { GetAsyncKeyState(i32::from(k)) } < 0)
-        {
+        while held() {
             ensure!(
                 Instant::now() < until,
                 "Shortcut skipped. A modifier or save key was held."
             );
             thread::sleep(Duration::from_millis(10));
         }
-        let events: Vec<_> = self
-            .sequence()
-            .into_iter()
-            .map(|(key, up)| INPUT {
+        verify()?;
+        ensure!(
+            !held(),
+            "Shortcut skipped. A modifier or save key was held."
+        );
+        let mut events = [INPUT::default(); 2 * (MODS.len() + 1)];
+        let count = 2 * (1 + self.modifiers.count_ones() as usize);
+        for (index, (key, up)) in self.sequence().enumerate() {
+            events[index] = INPUT {
                 r#type: INPUT_KEYBOARD,
                 Anonymous: INPUT_0 {
                     ki: KEYBDINPUT {
@@ -126,25 +134,32 @@ impl Shortcut {
                         ..Default::default()
                     },
                 },
-            })
-            .collect();
-        // Submit one non-interleaved press/release sequence. A successful send
-        // does not imply the external recorder saved anything.
-        let len = events.len() as u32;
-        let n = unsafe { SendInput(len, events.as_ptr(), size_of::<INPUT>() as i32) };
-        if n > 0 && n < len {
-            let releases = &events[events.len() / 2..];
-            unsafe {
-                SendInput(
-                    releases.len() as u32,
-                    releases.as_ptr(),
-                    size_of::<INPUT>() as i32,
-                );
-            }
+            };
         }
-        ensure!(n == len, "Windows could not deliver the shortcut.");
-        Ok(())
+        deliver(&events[..count], |batch| unsafe {
+            SendInput(
+                batch.len() as u32,
+                batch.as_ptr(),
+                size_of::<INPUT>() as i32,
+            ) as usize
+        })
     }
+}
+
+// Downstrokes are followed by upstrokes in reverse order. A partial write
+// must only release keys we actually pressed and have not yet released.
+fn deliver(events: &[INPUT], mut send: impl FnMut(&[INPUT]) -> usize) -> Result<()> {
+    let len = events.len();
+    let n = send(events);
+    if n > 0 && n < len {
+        let held = n.min(len - n);
+        send(&events[len - held..]);
+    }
+    ensure!(
+        n == len,
+        "Windows could not deliver the shortcut. Check for an elevated app."
+    );
+    Ok(())
 }
 
 /// Register only the one lobby hotkey. No keyboard hook or input log.
@@ -211,7 +226,7 @@ mod tests {
         let c: Shortcut = " alt + shift + f10 ".parse().unwrap();
         assert_eq!(c.to_string(), "Alt+Shift+F10");
         assert_eq!(
-            c.sequence(),
+            c.sequence().collect::<Vec<_>>(),
             vec![
                 (VK_MENU, false),
                 (VK_SHIFT, false),
@@ -234,6 +249,8 @@ mod tests {
             "Ctrl+W",
             "Ctrl+Q",
             "Alt+F4",
+            "Ctrl+F4",
+            "Alt+F04",
             "Alt+Alt+C",
             "F0",
             "F25",
@@ -245,5 +262,25 @@ mod tests {
             assert!(s.parse::<Shortcut>().is_err(), "{s}");
         }
         assert!("F12".parse::<Shortcut>().unwrap().check_group().is_err());
+    }
+
+    #[test]
+    fn partial_keyboard_delivery_never_replays_presses() {
+        // A three-key chord has six events. Inject every partial result.
+        let events = [INPUT::default(); 6];
+        for (written, released) in [0, 1, 2, 3, 2, 1, 0].into_iter().enumerate() {
+            let mut calls = vec![];
+            let result = deliver(&events, |batch| {
+                calls.push(batch.len());
+                if calls.len() == 1 {
+                    written
+                } else {
+                    assert_eq!(batch.as_ptr(), events[6 - released..].as_ptr());
+                    batch.len()
+                }
+            });
+            assert_eq!(result.is_ok(), written == 6);
+            assert_eq!(calls.len(), if released == 0 { 1 } else { 2 });
+        }
     }
 }

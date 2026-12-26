@@ -1,0 +1,161 @@
+use super::*;
+use std::thread;
+
+type Scan = Result<[Status; 6]>;
+
+pub struct Startup {
+    config: thread::JoinHandle<Settings>,
+    scan: mpsc::Receiver<Scan>,
+}
+
+impl Startup {
+    pub fn begin() -> Self {
+        let config = thread::spawn(Settings::load);
+        let (send, scan) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = send.send(recorder::try_detect());
+        });
+        Self { config, scan }
+    }
+
+    pub(super) fn finish(self, ctx: &Context) -> (Settings, [Status; 6], Discovery) {
+        let config = self.config.join().unwrap_or_default();
+        let mut discovery = Discovery::default();
+        let found = match self.scan.try_recv() {
+            Ok(Ok(value)) => value,
+            Ok(Err(_)) | Err(mpsc::TryRecvError::Disconnected) => {
+                discovery.failed = true;
+                [Status::Missing; 6]
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                discovery.pending = Some(background(ctx, move || {
+                    self.scan
+                        .recv()
+                        .map_err(|_| anyhow::anyhow!("Scan stopped."))?
+                }));
+                [Status::Missing; 6]
+            }
+        };
+        (config, found, discovery)
+    }
+}
+
+fn background<T: Send + 'static>(
+    ctx: &Context,
+    task: impl FnOnce() -> T + Send + 'static,
+) -> mpsc::Receiver<T> {
+    let (tx, rx) = mpsc::channel();
+    let ctx = ctx.clone();
+    thread::spawn(move || {
+        let result = task();
+        if tx.send(result).is_ok() {
+            ctx.request_repaint();
+        }
+    });
+    rx
+}
+
+#[derive(Default)]
+pub(super) struct Discovery {
+    pending: Option<mpsc::Receiver<Scan>>,
+    next: Option<Instant>,
+    manual: bool,
+    completed: Option<Instant>,
+    pub(super) failed: bool,
+}
+
+impl Discovery {
+    pub(super) fn refresh(&mut self, ctx: &Context, manual: bool) {
+        self.manual |= manual;
+        if self.pending.is_none() && !cfg!(test) {
+            self.pending = Some(background(ctx, recorder::try_detect));
+        }
+    }
+
+    pub(super) fn recent(&self, ctx: &Context) -> bool {
+        if let Some(wait) = self
+            .completed
+            .and_then(|t| t.checked_duration_since(Instant::now()))
+        {
+            ctx.request_repaint_after(wait);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn poll(&mut self, ctx: &Context, active: bool) -> Option<[Status; 6]> {
+        // Only refresh while a visible, focused screen actually shows detection.
+        // Never stack scans, even when Scan again is pressed repeatedly.
+        if let Some(rx) = &self.pending {
+            let scan = match rx.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => return None,
+                Err(mpsc::TryRecvError::Disconnected) | Ok(Err(_)) => None,
+                Ok(Ok(data)) => Some(data),
+            };
+            self.pending = None;
+            self.failed = scan.is_none();
+            self.completed =
+                (self.manual && !self.failed).then(|| Instant::now() + Duration::from_secs(2));
+            self.manual = false;
+            self.next = None;
+            self.schedule(ctx, active);
+            return scan;
+        }
+        self.schedule(ctx, active);
+        None
+    }
+
+    fn schedule(&mut self, ctx: &Context, active: bool) {
+        if !active || cfg!(test) {
+            return;
+        }
+        let now = Instant::now();
+        let next = *self
+            .next
+            .get_or_insert(now + Duration::from_secs(if self.failed { 15 } else { 6 }));
+        if next <= now {
+            self.refresh(ctx, false);
+        } else {
+            ctx.request_repaint_after(next - now);
+        }
+    }
+}
+
+impl ClipSync {
+    pub(super) fn save_settings(&mut self, ctx: &Context) {
+        let profile = self.settings.clone();
+        self.saving = Some(background(ctx, move || profile.save()));
+    }
+
+    pub(super) fn background(&mut self, ctx: &Context) {
+        let active = matches!(self.page, Page::Choose | Page::Setup | Page::Home)
+            && ctx.input(|i| i.focused && i.viewport().minimized != Some(true));
+        if let Some(found) = self.discovery.poll(ctx, active) {
+            self.detected = found;
+            if self.page == Page::Choose
+                && self.settings.recorder.is_none()
+                && let Some(one) = recorder::single(&found)
+            {
+                self.settings.select(one);
+            }
+        }
+        if let Some(rx) = &self.saving {
+            let result = match rx.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Err(anyhow::anyhow!("Saving stopped. Try again."))
+                }
+                Ok(result) => result,
+            };
+            self.saving = None;
+            match result {
+                Ok(()) => {
+                    self.previous = None;
+                    self.go(Page::Home);
+                }
+                Err(e) => self.error(e),
+            }
+        }
+    }
+}

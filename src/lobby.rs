@@ -1,22 +1,81 @@
 //! Small, host-ordered control messages. Recordings never enter the room.
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use shortroom::{
-    BROADCAST, Compat, GuestEvent, GuestRoom, HOST_SLOT, Hello, HostConfig, HostEvent, HostRoom,
-    JoinOptions, MAX_SLOTS, Member, Node, NodeOptions, RoomCode, ShortCode, code,
+    BROADCAST, Compat, End, GuestEvent, GuestRoom, HOST_SLOT, Hello, HostConfig, HostEvent,
+    HostRoom, JoinError, JoinOptions, MAX_SLOTS, Member, Node, NodeOptions, Refusal, RequestToken,
+    RoomCode, ShortCode, code,
 };
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-const COOLDOWN: Duration = Duration::from_secs(3);
-const FRAME_WAIT: Duration = Duration::from_millis(25);
+pub(crate) const COOLDOWN: Duration = Duration::from_secs(3);
+// Local commands have an independent receiver. This is just an upper bound
+// on how long an idle network listener can hold the room open after leaving.
+const CLOSE_WAIT: Duration = Duration::from_millis(100);
 
 fn compat() -> Compat {
     Compat::new("clipsync/1").with_field("signal", "1")
 }
 
 pub fn valid_invite(text: &str) -> bool {
-    ShortCode::parse(text).is_some() || RoomCode::decode(text.trim()).is_ok()
+    text.len() <= 4096
+        && (ShortCode::parse(text).is_some() || RoomCode::decode(text.trim()).is_ok())
+}
+
+pub(crate) fn nickname(name: &str) -> Result<&str> {
+    let name = name.trim();
+    ensure!(
+        (1..=18).contains(&name.chars().count())
+            && !name.chars().any(|c| c.is_control()
+                || matches!(c,
+                '\u{061c}' | '\u{200b}' | '\u{200e}'..='\u{200f}' |
+                '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'))
+            && name
+                .chars()
+                .any(|c| !c.is_whitespace() && c != '\u{200c}' && c != '\u{200d}'),
+        "Use a nickname of 1–18 visible characters."
+    );
+    Ok(name)
+}
+
+fn checked_roster(mut members: Vec<Member>, me: u8) -> Result<Vec<Member>> {
+    let mut seen = [false; MAX_SLOTS as usize + 1];
+    for member in &mut members {
+        let slot = usize::from(member.slot);
+        ensure!(
+            slot > 0 && slot < seen.len() && !seen[slot],
+            "Invalid lobby roster."
+        );
+        seen[slot] = true;
+        // A peer using a different client can supply an arbitrary nickname.
+        // Keep it out of the roster and notifications if it could spoof text.
+        if nickname(&member.name).is_err() {
+            member.name = format!("Player {}", member.slot);
+        } else {
+            member.name = member.name.trim().to_owned();
+        }
+    }
+    ensure!(
+        seen[HOST_SLOT as usize] && seen.get(me as usize) == Some(&true),
+        "Incomplete lobby roster."
+    );
+    Ok(members)
+}
+
+fn join_error(error: JoinError) -> anyhow::Error {
+    // Refusals can include arbitrary strings from the remote host.
+    anyhow!(match error {
+        JoinError::Refused(Refusal::Full, _) => "This lobby is full.",
+        JoinError::Refused(Refusal::Closed, _) => "The lobby is locked. Ask the host to unlock it.",
+        JoinError::Refused(Refusal::Kicked, _) => "The host removed you from this lobby.",
+        JoinError::Refused(Refusal::Secret, _) =>
+            "This invite expired. Ask the host for a new one.",
+        JoinError::Refused(..) =>
+            "Cannot join. Check that everyone is using the same ClipSync version.",
+        _ => "Couldn’t reach the host. Check your connection and ask for a fresh invite.",
+    })
 }
 
 pub enum Action {
@@ -69,7 +128,7 @@ enum Link {
 
 pub struct Lobby {
     link: Link,
-    gate: Gate,
+    gate: Mutex<Gate>,
     published: Option<ShortCode>,
 }
 
@@ -81,15 +140,16 @@ pub struct Welcome {
 }
 
 impl Lobby {
-    pub fn open(name: &str, invite: Option<&str>) -> Result<(Self, Welcome)> {
-        let name = name.trim();
-        ensure!(
-            !name.is_empty() && name.chars().count() <= 18,
-            "Use a nickname of 1–18 characters."
-        );
+    pub fn open(
+        name: &str,
+        invite: Option<&str>,
+        active: impl Fn() -> bool,
+    ) -> Result<(Self, Welcome)> {
+        let name = nickname(name)?;
         if let Some(text) = invite {
             ensure!(valid_invite(text), "Check the six-character lobby code.");
         }
+        ensure!(active(), "Connection canceled.");
         #[cfg(not(test))]
         let node =
             Node::start(NodeOptions::default()).context("Could not start the lobby network.")?;
@@ -99,6 +159,7 @@ impl Lobby {
         let node = tests::local_node();
         #[cfg(test)]
         let (discovery, addrs) = tests::local_discovery(&node, invite.is_none());
+        ensure!(active(), "Connection canceled.");
         let (link, published, display, full) = match invite {
             None => {
                 let host = node.host(HostConfig {
@@ -114,8 +175,10 @@ impl Lobby {
             }
             Some(text) => {
                 let text = text.trim();
-                let resolved = code::resolve_code(discovery, text)
-                    .context("Couldn't find that lobby. Ask the host for a full invite.")?;
+                let resolved = code::resolve_code(discovery, text).map_err(|_| {
+                    anyhow!("Couldn’t find that lobby. Ask the host for a full invite.")
+                })?;
+                ensure!(active(), "Connection canceled.");
                 let guest = node
                     .join(
                         &resolved,
@@ -125,21 +188,21 @@ impl Lobby {
                             addrs,
                         },
                     )
-                    .context("Couldn't join the lobby")?;
+                    .map_err(join_error)?;
                 let display = ShortCode::parse(text).map(|s| s.text()).unwrap_or_default();
                 (Link::Guest(guest), None, display, resolved.encode())
             }
         };
         let lobby = Self {
             link,
-            gate: Gate::default(),
+            gate: Mutex::default(),
             published: if cfg!(test) { None } else { published },
         };
         let welcome = Welcome {
             me: lobby.slot(),
             code: display,
             invite: full,
-            members: lobby.members(),
+            members: checked_roster(lobby.members(), lobby.slot())?,
         };
         Ok((lobby, welcome))
     }
@@ -158,7 +221,15 @@ impl Lobby {
         }
     }
 
-    fn announce(host: &HostRoom, gate: &mut Gate, slot: u8) -> Option<Event> {
+    fn announce(&self, host: &HostRoom, request: Option<&RequestToken>) -> Option<Event> {
+        // A keyboard shortcut and a guest request may arrive at the same time.
+        // Assign the sequence number and send the notice under the same lock.
+        let mut gate = self.gate.lock().unwrap();
+        let slot = match request {
+            None => HOST_SLOT,
+            Some(request) if host.request_current(request) => request.slot(),
+            Some(_) => return None,
+        };
         let signal = Signal {
             id: gate.id.checked_add(1)?,
             from: slot,
@@ -172,38 +243,43 @@ impl Lobby {
         Some(Event::Save(slot))
     }
 
-    pub fn action(&mut self, action: Action) -> Result<Option<Event>> {
+    pub fn action(&self, action: Action) -> Result<Option<Event>> {
         match (&self.link, action) {
-            (Link::Host(h), Action::Clip) => Ok(Some(
-                Self::announce(h, &mut self.gate, HOST_SLOT).unwrap_or(Event::Busy),
-            )),
+            (Link::Host(h), Action::Clip) => {
+                Ok(Some(self.announce(h, None).unwrap_or(Event::Busy)))
+            }
             (Link::Guest(g), Action::Clip) => {
                 let reply = g
                     .request(json!("save"), Duration::from_secs(2))
-                    .context("Host didn't answer")?;
-                Ok((reply != Value::Bool(true)).then_some(Event::Busy))
+                    .map_err(|_| anyhow!("The host didn’t respond. Check your connection."))?;
+                match reply {
+                    Value::Bool(accepted) => Ok((!accepted).then_some(Event::Busy)),
+                    _ => bail!("Unexpected reply from the host."),
+                }
             }
             (Link::Host(h), Action::Lock(locked)) => {
                 h.set_open(!locked);
                 Ok(Some(Event::Locked(locked)))
             }
             (Link::Host(h), Action::Remove(id)) if id != HOST_SLOT => {
+                // Serialize removal with generation checks and broadcasts.
+                let _gate = self.gate.lock().unwrap();
                 ensure!(h.kick(id, "Removed by host"), "Player already left.");
                 Ok(None)
             }
-            _ => Ok(None),
+            _ => bail!("Only the host can manage other players."),
         }
     }
 
-    pub fn next_event(&mut self) -> Result<Option<Event>> {
+    pub fn next_event(&self, active: impl Fn() -> bool) -> Result<Option<Event>> {
         Ok(match &self.link {
-            Link::Host(h) => match h.event(FRAME_WAIT) {
+            Link::Host(h) => match h.event(CLOSE_WAIT) {
                 Some(HostEvent::Joined { .. } | HostEvent::Left { .. }) => {
-                    Some(Event::Members(self.members()))
+                    Some(Event::Members(checked_roster(self.members(), HOST_SLOT)?))
                 }
                 Some(HostEvent::Request { request, body }) => {
-                    let result = if body == "save" && h.request_current(&request) {
-                        Self::announce(h, &mut self.gate, request.slot())
+                    let result = if active() && body == "save" {
+                        self.announce(h, Some(&request))
                     } else {
                         None
                     };
@@ -212,19 +288,31 @@ impl Lobby {
                 }
                 _ => None,
             },
-            Link::Guest(g) => match g.event(FRAME_WAIT) {
-                Some(GuestEvent::Roster(members)) => Some(Event::Members(members)),
+            Link::Guest(g) => match g.event(CLOSE_WAIT) {
+                Some(GuestEvent::Roster(members)) => {
+                    Some(Event::Members(checked_roster(members, g.slot())?))
+                }
                 Some(GuestEvent::Notice(body)) => {
                     let Ok(signal) = serde_json::from_value::<Signal>(body) else {
                         return Ok(None);
                     };
+                    if !active()
+                        || g.ended().is_some()
+                        || !g.roster().iter().any(|m| m.slot == signal.from)
+                    {
+                        return Ok(None);
+                    }
                     self.gate
+                        .lock()
+                        .unwrap()
                         .accept(&signal, Instant::now())
                         .then_some(Event::Save(signal.from))
                 }
-                Some(GuestEvent::Ended(_)) => {
-                    bail!("The host closed the lobby or your connection ended.")
+                Some(GuestEvent::Ended(End::Kicked(_))) => {
+                    bail!("The host removed you from this lobby.")
                 }
+                Some(GuestEvent::Ended(End::HostClosed)) => bail!("The host ended the lobby."),
+                Some(GuestEvent::Ended(_)) => bail!("Connection lost. Use your invite to rejoin."),
                 _ => None,
             },
         })
@@ -233,10 +321,11 @@ impl Lobby {
 
 impl Drop for Lobby {
     fn drop(&mut self) {
-        if let Link::Host(host) = &self.link
-            && let Some(short) = self.published.take()
-        {
+        if let Link::Host(host) = &self.link {
             host.set_open(false);
+            let Some(short) = self.published.take() else {
+                return;
+            };
             // Close live connections immediately. Discovery cleanup can finish in the background.
             let node = host.node().clone();
             let _ = std::thread::Builder::new()
@@ -249,161 +338,4 @@ impl Drop for Lobby {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use shortroom::{MemoryStore, Relay};
-    use std::thread;
-
-    #[test]
-    fn code_entry_accepts_pasted_or_typed_codes() {
-        for value in ["K7M-2QX", " k7m2qx ", "k7m 2qx"] {
-            assert!(valid_invite(value), "{value}");
-        }
-        for value in ["", "1234", "1234567", "§£#^!!"] {
-            assert!(!valid_invite(value));
-        }
-    }
-
-    #[test]
-    fn duplicate_stale_and_extra_commands_are_ignored() {
-        let mut gate = Gate::default();
-        let now = Instant::now();
-        assert!(gate.accept(&Signal { id: 1, from: 1 }, now));
-        assert!(!gate.accept(&Signal { id: 2, from: 2 }, now));
-        assert!(!gate.accept(&Signal { id: 2, from: 2 }, now + COOLDOWN));
-        assert!(!gate.accept(&Signal { id: 3, from: 0 }, now + COOLDOWN));
-        assert!(gate.accept(&Signal { id: 3, from: 1 }, now + COOLDOWN));
-        assert!(serde_json::from_value::<Signal>(json!({"id":4,"from":1,"key":"F8"})).is_err());
-    }
-
-    #[test]
-    #[ignore = "Publishes a temporary invite using public iroh discovery"]
-    fn public_invite_round_trip() -> Result<()> {
-        let host = Node::start(NodeOptions::default())?;
-        let room = host.host(HostConfig {
-            compat: compat(),
-            name: "Test host".into(),
-            capacity: 2,
-        })?;
-        let short = code::publish_short(&host, &room.code()).context("publish invite")?;
-        let connect = || -> Result<()> {
-            let node = Node::start(NodeOptions::default())?;
-            let remote = code::resolve_code(&node, &short.text()).context("resolve invite")?;
-            ensure!(remote == room.code(), "wrong lobby");
-            let guest = node.join(
-                &remote,
-                &Hello::new(compat(), "Test guest"),
-                &JoinOptions::default(),
-            )?;
-            let mut client = offline(Link::Guest(guest));
-            ensure!(
-                room.notify(
-                    BROADCAST,
-                    &json!(Signal {
-                        id: 1,
-                        from: HOST_SLOT
-                    })
-                ),
-                "notify failed"
-            );
-            let end = Instant::now() + Duration::from_secs(5);
-            while Instant::now() < end {
-                if matches!(client.next_event()?, Some(Event::Save(HOST_SLOT))) {
-                    return Ok(());
-                }
-            }
-            bail!("No event received.")
-        };
-        let result = connect();
-        let cleared = code::withdraw_short(&host, &short);
-        result?;
-        cleared?;
-        Ok(())
-    }
-
-    // Keep UI tests on this computer. The explicitly ignored network smoke
-    // test above is the only test that can publish an invite.
-    pub(super) fn local_discovery(
-        node: &Node,
-        host: bool,
-    ) -> (&'static dyn code::ShortStore, Vec<std::net::SocketAddr>) {
-        use std::sync::{LazyLock, Mutex};
-        static STORE: LazyLock<MemoryStore> = LazyLock::new(MemoryStore::default);
-        static ADDRS: Mutex<Vec<std::net::SocketAddr>> = Mutex::new(Vec::new());
-        let mut addrs = ADDRS.lock().unwrap();
-        if host {
-            *addrs = node.direct_addrs();
-        }
-        (&*STORE, addrs.clone())
-    }
-
-    pub(super) fn local_node() -> Node {
-        Node::start(NodeOptions {
-            relay: Relay::Disabled,
-            ..Default::default()
-        })
-        .unwrap()
-    }
-    fn offline(link: Link) -> Lobby {
-        Lobby {
-            link,
-            gate: Gate::default(),
-            published: None,
-        }
-    }
-
-    // A real host and two guests use loopback QUIC with no public discovery.
-    // Test only the typed save event, never the system keyboard or a real recorder.
-    #[test]
-    fn one_guest_triggers_three_clients_exactly_once() -> Result<()> {
-        let node = local_node();
-        let host = node.host(HostConfig {
-            compat: compat(),
-            name: "Alice".into(),
-            capacity: MAX_SLOTS,
-        })?;
-        let store = MemoryStore::default();
-        let short = code::publish_short(&store, &host.code())?;
-        let room = code::resolve_code(&store, &short.text())?;
-        let options = JoinOptions {
-            addrs: node.direct_addrs(),
-            timeout: Duration::from_secs(5),
-        };
-        let connect = |name: &str| local_node().join(&room, &Hello::new(compat(), name), &options);
-        let b = connect("Ben")?;
-        let c = connect("Charlie")?;
-        let sender = b.slot();
-        assert_eq!(host.members().len(), 3);
-        host.set_open(false);
-        assert!(connect("Late").is_err());
-        let mut a = offline(Link::Host(host));
-        let mut b = offline(Link::Guest(b));
-        let mut c = offline(Link::Guest(c));
-        let deadline = Instant::now() + Duration::from_secs(4);
-        let sender_thread = thread::spawn(move || {
-            assert!(b.action(Action::Clip).unwrap().is_none());
-            assert!(matches!(b.action(Action::Clip).unwrap(), Some(Event::Busy)));
-            b
-        });
-        let mut events = [vec![], vec![], vec![]];
-        let mut read = |index: usize, client: &mut Lobby| -> Result<()> {
-            if let Some(Event::Save(from)) = client.next_event()? {
-                events[index].push(from);
-            }
-            Ok(())
-        };
-        while !sender_thread.is_finished() && Instant::now() < deadline {
-            read(0, &mut a)?;
-        }
-        let mut b = sender_thread.join().unwrap();
-        for _ in 0..6 {
-            read(0, &mut a)?;
-            read(1, &mut b)?;
-            read(2, &mut c)?;
-        }
-        assert_eq!(events, [vec![sender], vec![sender], vec![sender]]);
-        a.action(Action::Remove(sender))?;
-        assert_eq!(a.members().len(), 2);
-        Ok(())
-    }
-}
+mod tests;

@@ -1,4 +1,5 @@
 mod art;
+mod background;
 mod code;
 mod picker;
 mod room;
@@ -14,6 +15,8 @@ use crate::tray::Tray;
 use crate::window;
 use anyhow::{Result, ensure};
 use art::{Glyph, icon, logo};
+use background::Discovery;
+pub use background::Startup;
 use eframe::egui::{self, Color32, Context, Id, Rect, Sense, Stroke, Ui, pos2, vec2};
 use shortroom::HOST_SLOT;
 use std::sync::mpsc;
@@ -47,13 +50,20 @@ pub struct ClipSync {
     message: Option<(String, bool)>,
     countdown: Option<Instant>,
     testing: Option<mpsc::Receiver<Result<String>>>,
-    scan: Option<Instant>,
+    discovery: Discovery,
+    saving: Option<mpsc::Receiver<Result<()>>>,
     removing: Option<u8>,
 }
 impl ClipSync {
-    pub fn new(cc: &eframe::CreationContext<'_>, icon: egui::IconData) -> Result<Self> {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        icon: egui::IconData,
+        startup: Startup,
+    ) -> Result<Self> {
         window::install(cc)?;
-        let mut app = Self::init(&cc.egui_ctx, Settings::load(), recorder::detect());
+        let (settings, found, discovery) = startup.finish(&cc.egui_ctx);
+        let mut app = Self::init(&cc.egui_ctx, settings, found);
+        app.discovery = discovery;
         app.tray = Some(Tray::new(cc, icon)?);
         Ok(app)
     }
@@ -85,7 +95,8 @@ impl ClipSync {
             message: None,
             countdown: None,
             testing: None,
-            scan: None,
+            discovery: Default::default(),
+            saving: None,
             removing: None,
         }
     }
@@ -218,7 +229,6 @@ impl ClipSync {
                 !self.settings.player.trim().is_empty(),
                 "Enter a nickname first."
             );
-            self.settings.save()?;
             if invite.is_none() {
                 self.invite.clear();
             }
@@ -251,7 +261,7 @@ impl ClipSync {
         if self.tray.as_ref().is_some_and(Tray::leaving) {
             self.leave();
         }
-        while let Some(update) = self.session.as_ref().and_then(|s| s.rx.try_recv().ok()) {
+        while let Some(update) = self.session.as_ref().and_then(Session::next_update) {
             match update {
                 Update::Joined(hello) => {
                     self.room = Some(hello);
@@ -266,7 +276,10 @@ impl ClipSync {
                 Update::Room(event) => {
                     if let Some(room) = &mut self.room {
                         match event {
-                            Event::Members(members) => room.members = members,
+                            Event::Members(members) => {
+                                self.removing = None;
+                                room.members = members;
+                            }
                             Event::Locked(locked) => self.locked = locked,
                             Event::Busy => {
                                 self.message = Some((
@@ -341,6 +354,7 @@ impl ClipSync {
 
     fn draw(&mut self, ctx: &Context) {
         self.events();
+        self.background(ctx);
         self.test_clip(ctx);
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(BASE))

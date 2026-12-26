@@ -25,6 +25,8 @@ fn main() {
 
 fn run() -> anyhow::Result<()> {
     use eframe::egui;
+    // Both local reads can finish while Windows creates the GL context.
+    let startup = ui::Startup::begin();
     let pixels = image::load_from_memory(include_bytes!("../assets/clipsync.ico"))?.into_rgba8();
     let icon = egui::IconData {
         width: pixels.width(),
@@ -48,7 +50,7 @@ fn run() -> anyhow::Result<()> {
     eframe::run_native(
         "ClipSync",
         options,
-        Box::new(move |cc| Ok(Box::new(ui::ClipSync::new(cc, icon)?))),
+        Box::new(move |cc| Ok(Box::new(ui::ClipSync::new(cc, icon, startup)?))),
     )
     .map_err(|e| anyhow::anyhow!("Could not open ClipSync. {e}"))
 }

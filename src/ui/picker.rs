@@ -39,16 +39,15 @@ impl ClipSync {
             .iter()
             .filter(|s| **s != Status::Missing)
             .count();
-        let scanned = self
-            .scan
-            .is_some_and(|t| t.elapsed() < Duration::from_secs(2));
-        if scanned {
-            ui.ctx().request_repaint_after(Duration::from_secs(2));
-        }
-        let info = match count {
-            0 => "Select a recorder manually".into(),
-            1 => "1 app detected".into(),
-            n => format!("{n} apps detected"),
+        let scanned = self.discovery.recent(ui.ctx());
+        let info = if self.discovery.failed {
+            "Scan unavailable. Choose an app or retry.".to_owned()
+        } else {
+            match count {
+                0 => "Select a recorder manually".into(),
+                1 => "1 app detected".into(),
+                n => format!("{n} apps detected"),
+            }
         };
         label(ui, x, scan_y, info, medium(14.), SECONDARY);
         if action(
@@ -62,14 +61,7 @@ impl ClipSync {
                 Glyph::Refresh
             }),
         ) {
-            self.detected = recorder::detect();
-            if self.settings.recorder.is_none()
-                && let Some(app) = recorder::single(&self.detected)
-            {
-                self.settings.select(app);
-            }
-            self.scan = Some(Instant::now());
-            ui.ctx().request_repaint();
+            self.discovery.refresh(ui.ctx(), true);
         }
 
         for (i, app) in APPS.into_iter().enumerate() {
@@ -197,7 +189,6 @@ impl ClipSync {
             if valid { Primary } else { Disabled },
             Some(Glyph::Right),
         ) {
-            self.scan = None;
             self.go(Page::Setup);
         }
     }
