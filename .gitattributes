@@ -2,3 +2,6 @@
 *.png binary
 *.ico binary
 *.ttf binary
+# Preserve the exact bytes covered by the signed release attestations.
+docs/releases/**/build.json -text whitespace=cr-at-eol
+docs/releases/**/SHA256SUMS.txt -text whitespace=cr-at-eol

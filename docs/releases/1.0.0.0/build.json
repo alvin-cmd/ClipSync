@@ -1,0 +1,22 @@
+{
+  "repository": "alvin-cmd/ClipSync",
+  "commit": "3a56c5c9196f0fcdabb39d6b5fa68e36c7ca94a2",
+  "channel": "Store",
+  "identity": {
+    "name": "ClipSync.ClipSync",
+    "publisher": "CN=E36107A2-EAB5-4CE7-A6DA-C045929F7142",
+    "familyName": "ClipSync.ClipSync_ppvfxy0ktwz5e",
+    "publisherDisplayName": "ClipSync",
+    "displayName": "ClipSync - Shared Replays",
+    "version": "1.0.0.0",
+    "productId": "9NFSRK82LLMS"
+  },
+  "appVersion": "0.1.0-alpha.6",
+  "executable": "ClipSync.exe",
+  "exeSha256": "6a2835ab7befa77995756274fac7a0731e13865702eecb34742a5c330bb77d46",
+  "lockSha256": "e9c68aa62c24475d90421b2a9042a29a3e90bc647ae409537a3272fb8a1f8461",
+  "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22)",
+  "target": "x86_64-pc-windows-gnu",
+  "gcc": "16.2.0",
+  "sdk": "10.0.26100.9457 (WinBuild.160101.0800)"
+}

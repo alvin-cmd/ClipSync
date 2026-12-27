@@ -85,6 +85,8 @@ You can run the same checks on `ClipSync.exe` after extraction. If a check fails
 
 ## Verify the Store executable
 
+For version **1.0.0.0**, use the [archived signed build evidence and exact commands](releases/1.0.0.0/README.md). Those files also let you verify a local rebuild before the Store version is available.
+
 The Store product is **ClipSync - Shared Replays**. Microsoft assigns the package identity and signs the distributed package. A GitHub attestation binds the unsigned executable to a particular workflow, source commit and ref. A separate clean build checks whether that source produces the same bytes. This procedure is ready for a Store installation. No Store-delivered executable has been verified yet.
 
 1. Find the full 40-character commit and source ref on the public [Windows workflow run](https://github.com/alvin-cmd/ClipSync/actions/workflows/windows.yml) for your version. Cross-check the maintainer's release notes and inspect the source and build scripts at that commit. Do not take the commit solely from an unverified download.

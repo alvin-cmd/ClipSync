@@ -57,13 +57,13 @@ Each player runs ClipSync with ShadowPlay, Discord Clips, Medal, OBS Studio, Ste
 > Direct connections may reveal your [public IP](PRIVACY.md). Review the [privacy policy](PRIVACY.md) before joining a lobby.
 
 <p align="center">
-  <a href="docs/screens/lobby.png"><picture><source media="(max-width: 710px)" srcset="docs/screens/lobby.png" width="460"><img src="docs/screens/lobby.png" width="49%" alt="Four players in one lobby using Discord Clips, OBS, ShadowPlay and Medal"></picture></a>
-  <a href="docs/screens/review.png"><picture><source media="(max-width: 710px)" srcset="docs/screens/review.png" width="460"><img src="docs/screens/review.png" width="49%" alt="Review a clip before sending it to the other three players"></picture></a>
+  <a href="store/listing/images/01-lobby.png"><picture><source media="(max-width: 710px)" srcset="store/listing/images/01-lobby.png" width="460"><img src="store/listing/images/01-lobby.png" width="49%" alt="Four players in one lobby using Discord Clips, OBS, ShadowPlay and Medal"></picture></a>
+  <a href="store/listing/images/02-sharing.png"><picture><source media="(max-width: 710px)" srcset="store/listing/images/02-sharing.png" width="460"><img src="store/listing/images/02-sharing.png" width="49%" alt="Review a clip before sending it to the other three players"></picture></a>
 </p>
 
 <p align="center">
   <a href="docs/verification.md#build-from-source">Build</a> ·
-  <a href="docs/verification.md">Build verification</a> ·
+  <a href="docs/verification.md#verify-the-store-executable">Build verification</a> ·
   <a href="PRIVACY.md">Privacy</a> ·
   <a href="mailto:clipsync.support@gmail.com">Support</a> ·
   <a href="LICENSE">MIT license</a>

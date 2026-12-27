@@ -1,5 +1,22 @@
 # Microsoft Store listing
 
+<p align="center">
+  <img src="images/poster-1440x2160.png" width="19%" alt="ClipSync portrait poster">
+  <img src="images/box-2160x2160.png" width="28.5%" alt="ClipSync square cover">
+  <img src="images/hero-1920x1080.png" width="50.7%" alt="Aligned replay symbols on the Store banner">
+</p>
+
+## ClipSync - Shared Replays
+
+One hotkey asks up to eight players to save the same play from their own point of view. Preview your replay and choose what to share. Each PC needs a replay recorder. Online lobbies require internet access.
+
+<p align="center">
+  <a href="images/01-lobby.png"><img src="images/01-lobby.png" width="49%" alt="Group replay shortcut and connected players"></a>
+  <a href="images/02-sharing.png"><img src="images/02-sharing.png" width="49%" alt="Review a clip and its recipients"></a>
+  <a href="images/03-recorder.png"><img src="images/03-recorder.png" width="49%" alt="Choose a recorder"></a>
+  <a href="images/04-home.png"><img src="images/04-home.png" width="49%" alt="Create or join a lobby"></a>
+</p>
+
 This is a draft for the first MSIX submission. Partner Center assigned the [package identity](../identity.json) and product ID 9NFSRK82LLMS. The listing has not been certified or published. Copy the fields from [listing.json](listing.json), [description.txt](description.txt) and [certification-notes.txt](certification-notes.txt) into Partner Center. The JSON is a project reference and is not the Partner Center CSV import format.
 
 ## Product and properties
@@ -48,8 +65,8 @@ Run the capture alone on an unlocked desktop with enough space for a 1366 × 850
 
 1. Reserve the name in Partner Center and use the exact identity values from the app's product identity page to build its MSIX. A candidate package with placeholder identity must not be submitted.
 2. Upload the matching package, allow Partner Center package validation to finish and review any warnings.
-3. Enter the notes from [certification-notes.txt](certification-notes.txt). The app has no account sign-in. Testing actual replay capture requires a separate recorder and game.
-4. Complete the age-rating questionnaire accurately. Players exchange user-generated videos and display names. Describe the app's private peer sharing, reporting route and content guidelines. Evaluate the questions against the actual content and features. Microsoft assigns the rating.
+3. Enter [reviewer notes](certification-notes.txt) in Additional Testing Information and the [full-trust explanation](runFullTrust.txt) under Submission options. The app has no account sign-in. Testing actual replay capture requires a separate recorder and game. Package validation leaves the restricted capability subject to approval.
+4. Review the [IARC questionnaire](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/age-ratings). Microsoft shares a publisher name and email with IARC. Review that contact separately from the public support address. ClipSync is a utility with private user-generated video sharing, host removal and locking, support reporting and no moderated chat. It has no catalog, public feed, purchases, rewards or precise location sharing. Review and confirm the answers against the current app before obtaining ratings.
 5. Review the privacy declaration, screenshots and listing preview. Confirm the publisher display name and public support email. Private account and legal requirements remain with the publisher.
 6. Review pricing and markets. The proposed free public release has no trial, subscriptions or in-app purchases.
 7. Save the draft and leave the final submission to the publisher. Certification and publication must be confirmed in Partner Center.
