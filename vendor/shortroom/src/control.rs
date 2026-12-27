@@ -3,6 +3,7 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::io;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use iroh::endpoint::{RecvStream, SendStream};
@@ -18,6 +19,9 @@ pub const KIND_DATAGRAM: u8 = 2;
 pub const MAX_JSON: usize = 1 << 20;
 /// Maximum pre-authentication Hello JSON frame size (16 KiB).
 pub(crate) const MAX_HELLO_JSON: usize = 16 * 1024;
+/// Idle rooms may be quiet indefinitely. Once a control frame starts, a
+/// stalled stream must eventually release its pending work and connection.
+pub(crate) const CONTROL_STALL: Duration = Duration::from_secs(10);
 /// Room datagram header length in bytes: version, source slot, destination slot.
 pub const DATAGRAM_HEADER: usize = 3;
 /// Leading version byte of every room datagram.
@@ -264,8 +268,9 @@ pub(crate) enum Message {
 pub(crate) enum Frame {
     Message(Message),
     Datagram(Bytes),
-    /// Pre-validated wire frame (`[kind, len_be_4, payload...]`).
-    Encoded(Bytes),
+    /// Pre-validated wire frame and optional local write deadline. The
+    /// deadline stays in the queue and is never part of the wire format.
+    Encoded(Bytes, Option<Instant>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -353,7 +358,7 @@ pub(crate) fn encode(frame: &Frame) -> Option<Vec<u8>> {
             out.extend_from_slice(bytes);
             Some(out)
         }
-        Frame::Encoded(bytes) => Some(bytes.to_vec()),
+        Frame::Encoded(bytes, _) => Some(bytes.to_vec()),
     }
 }
 
@@ -374,14 +379,28 @@ pub(crate) fn decode(kind: u8, payload: Vec<u8>) -> Result<Frame, FrameError> {
 pub(crate) async fn read_limited(
     recv: &mut RecvStream,
     max_json: usize,
-) -> Result<(Frame, usize), FrameError> {
-    let mut head = [0_u8; 5];
-    recv.read_exact(&mut head)
+) -> Result<(Frame, usize, Instant), FrameError> {
+    let mut kind = [0_u8; 1];
+    recv.read_exact(&mut kind)
         .await
         .map_err(|_| FrameError::Closed)?;
-    let kind = head[0];
-    let len = usize::try_from(u32::from_be_bytes([head[1], head[2], head[3], head[4]]))
-        .map_err(|_| FrameError::Invalid)?;
+    let received = Instant::now();
+    let (frame, len) = tokio::time::timeout(CONTROL_STALL, read_payload(recv, kind[0], max_json))
+        .await
+        .map_err(|_| FrameError::Closed)??;
+    Ok((frame, len, received))
+}
+
+async fn read_payload(
+    recv: &mut RecvStream,
+    kind: u8,
+    max_json: usize,
+) -> Result<(Frame, usize), FrameError> {
+    let mut length = [0; 4];
+    recv.read_exact(&mut length)
+        .await
+        .map_err(|_| FrameError::Closed)?;
+    let len = usize::try_from(u32::from_be_bytes(length)).map_err(|_| FrameError::Invalid)?;
     let valid_len = match kind {
         KIND_JSON => (1..=max_json.min(MAX_JSON)).contains(&len),
         KIND_DATAGRAM => (DATAGRAM_HEADER + 1..=DATAGRAM_HEADER + MAX_DATAGRAM).contains(&len),
@@ -398,7 +417,7 @@ pub(crate) async fn read_limited(
 }
 
 /// Read one control frame and its wire payload length; header length is checked before allocating.
-pub(crate) async fn read(recv: &mut RecvStream) -> Result<(Frame, usize), FrameError> {
+pub(crate) async fn read(recv: &mut RecvStream) -> Result<(Frame, usize, Instant), FrameError> {
     read_limited(recv, MAX_JSON).await
 }
 
@@ -419,7 +438,7 @@ pub(crate) async fn write(send: &mut SendStream, frame: Frame) -> Result<(), Fra
                 .await
                 .map_err(|_| FrameError::Closed)
         }
-        Frame::Encoded(bytes) => send
+        Frame::Encoded(bytes, _) => send
             .write_chunk(bytes)
             .await
             .map_err(|_| FrameError::Closed),
