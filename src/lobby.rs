@@ -81,7 +81,7 @@ fn join_error(error: JoinError) -> anyhow::Error {
 pub enum Action {
     Clip,
     Lock(bool),
-    Remove(u8),
+    Remove(u8, String),
 }
 
 pub enum Event {
@@ -266,12 +266,16 @@ impl Lobby {
             }
             (Link::Host(h), Action::Lock(locked)) => {
                 h.set_open(!locked);
+                let _ = h.notify(BROADCAST, &json!({"locked":locked}));
                 Ok(Some(Event::Locked(locked)))
             }
-            (Link::Host(h), Action::Remove(id)) if id != HOST_SLOT => {
+            (Link::Host(h), Action::Remove(id, peer)) if id != HOST_SLOT => {
                 // Serialize removal with generation checks and broadcasts.
                 let _gate = self.gate.lock().unwrap();
-                ensure!(h.kick(id, "Removed by host"), "Player already left.");
+                ensure!(
+                    h.kick_peer(id, &peer, "Removed by host"),
+                    "The player has already left."
+                );
                 Ok(None)
             }
             _ => bail!("Only the host can manage other players."),
@@ -300,6 +304,9 @@ impl Lobby {
                     Some(Event::Members(checked_roster(members, g.slot())?))
                 }
                 Some(GuestEvent::Notice(body)) => {
+                    if let Some(locked) = body.get("locked").and_then(Value::as_bool) {
+                        return Ok(Some(Event::Locked(locked)));
+                    }
                     let Ok(signal) = serde_json::from_value::<Signal>(body) else {
                         return Ok(None);
                     };

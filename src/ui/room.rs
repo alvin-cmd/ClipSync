@@ -35,6 +35,361 @@ impl Roster {
     }
 }
 
+fn key_width(ui: &Ui, value: &str) -> f32 {
+    (ui.painter()
+        .layout_no_wrap(value.into(), medium(12.), FG)
+        .size()
+        .x
+        + 15.)
+        .max(31.)
+}
+
+fn key(ui: &Ui, at: egui::Pos2, value: &str, orange: bool) {
+    let area = rect(
+        ui,
+        Rect::from_center_size(at, vec2(key_width(ui, value), 23.)),
+    );
+    let (fill, edge, color) = if orange {
+        (
+            Color32::from_black_alpha(18),
+            Color32::from_black_alpha(47),
+            Color32::from_gray(34),
+        )
+    } else {
+        (SURFACE, OUTLINE, FG)
+    };
+    box_at(ui, area, 5, fill, edge);
+    center(ui, at, value, medium(12.), color);
+}
+
+fn primary(
+    ui: &mut Ui,
+    area: Rect,
+    shortcut: &str,
+    armed: bool,
+    pending: bool,
+    saved: Option<Instant>,
+) -> bool {
+    let elapsed = saved.map(|t| t.elapsed().as_secs_f32()).unwrap_or(4.);
+    let success = elapsed < 1.3;
+    let cooldown = elapsed < crate::lobby::COOLDOWN.as_secs_f32();
+    let enabled = armed && !pending && !cooldown;
+    let hit = ui.interact(
+        area,
+        ui.id().with("group-clip"),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let title = if !armed {
+        "Clip for everyone"
+    } else if pending {
+        "Requesting…"
+    } else if success {
+        "Requested"
+    } else if cooldown {
+        "Please wait…"
+    } else {
+        "Clip for everyone"
+    };
+    hit.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Button,
+            enabled,
+            format!("{title}, {shortcut}"),
+        )
+    });
+    let hover = tween(ui, hit.id.with("hover"), enabled && hit.hovered());
+    let press = press_feedback(ui, &hit);
+    let active = tween(ui, hit.id.with("active"), armed);
+    let hot = mix(ACCENT, Color32::from_rgb(255, 154, 90), hover);
+    let fill = mix(
+        SURFACE,
+        mix(hot, Color32::from_rgb(206, 93, 26), press),
+        active,
+    );
+    let fg = mix(QUIET, Color32::from_gray(20), active);
+    box_at(ui, area, 7, fill, fill);
+    rim(ui, area, Color32::from_white_alpha((active * 50.) as u8));
+    focus(ui, area, hit.has_focus());
+    let width = key_width(ui, shortcut);
+    let cy = area.center().y + press * hair(ui);
+    let has_key = area.width() >= width + 191.;
+    let right = area.right() - if has_key { width + 17. } else { 0. };
+    let label_width = ui
+        .painter()
+        .layout_no_wrap(title.into(), strong(14.), fg)
+        .size()
+        .x;
+    let tx = (area.left() + right - label_width + 25.) / 2.;
+    let point = pos2(tx - 17., cy);
+    if pending && armed {
+        ui.put(
+            Rect::from_center_size(point, vec2(18., 18.)),
+            egui::Spinner::new().size(16.).color(fg),
+        );
+    } else {
+        icon(
+            ui,
+            if success && armed {
+                Glyph::Check
+            } else {
+                Glyph::Scissors
+            },
+            point,
+            17.,
+            fg,
+        );
+    }
+    label(ui, tx, cy, title, strong(14.), fg);
+    if has_key {
+        key(
+            ui,
+            pos2(area.right() - width / 2. - 12., cy),
+            shortcut,
+            armed,
+        );
+    }
+    if cooldown {
+        ui.ctx()
+            .request_repaint_after(Duration::from_secs_f32(if success {
+                1.31 - elapsed
+            } else {
+                3.01 - elapsed
+            }));
+    }
+    enabled
+        && hit
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+}
+
+fn invite(ui: &mut Ui, area: Rect, room: &Welcome, copied: &mut Option<Instant>) -> bool {
+    let x = area.left();
+    let y = area.top();
+    let available = !room.code.is_empty();
+    let age = copied
+        .map(|time| time.elapsed().as_secs_f32())
+        .unwrap_or(3.);
+    let done = age < 1.6;
+    if done {
+        ui.ctx()
+            .request_repaint_after(Duration::from_secs_f32(1.61 - age));
+    }
+    let flash = tween(ui, ui.id().with("copied"), done);
+    label(ui, x, y + 12., "Lobby code", medium(14.), SECONDARY);
+    let mut full = false;
+    if available {
+        let title = ui
+            .painter()
+            .layout_no_wrap(room.code.clone(), strong(31.), ACCENT);
+        let width = (title.size().x + 49.).min(area.width() + 6.);
+        let zone = r(x - 6., y + 26., width, 46.);
+        let hit = ui
+            .interact(zone, ui.id().with("code-copy"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        hit.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Button,
+                true,
+                format!("Copy code {}", room.code),
+            )
+        });
+        let hover = tween(ui, hit.id, hit.hovered());
+        ui.painter()
+            .rect_filled(zone, 6, Color32::from_white_alpha((hover * 8.) as u8));
+        focus(ui, zone, hit.has_focus());
+        let cy = zone.center().y;
+        label(
+            ui,
+            x,
+            cy,
+            &room.code,
+            strong(31.),
+            mix(ACCENT, Color32::from_rgb(255, 165, 99), hover),
+        );
+        icon(
+            ui,
+            if done { Glyph::Check } else { Glyph::Copy },
+            pos2(zone.right() - 18., cy),
+            17.,
+            mix(mix(SECONDARY, FG, hover), GREEN, flash),
+        );
+        if done {
+            label(
+                ui,
+                area.right() - 53.,
+                y + 12.,
+                "Copied",
+                medium(13.),
+                GREEN.gamma_multiply(flash),
+            );
+        }
+        if hit.on_hover_text("Copy lobby code").clicked() {
+            ui.ctx().copy_text(room.code.clone());
+            *copied = Some(Instant::now());
+            ui.ctx().request_repaint();
+        }
+    } else {
+        label(ui, x, y + 48., "Use the full invite", strong(19.), FG);
+    }
+    if style::action(
+        ui,
+        r(x - 10., y + 78., 162., 36.),
+        "Copy full invite",
+        Text,
+        Some(Glyph::Clipboard),
+    ) {
+        ui.ctx().copy_text(room.invite.clone());
+        full = true;
+    }
+    full
+}
+
+fn member_name(ui: &mut Ui, row: Rect, m: &shortroom::Member, me: bool, opacity: f32) {
+    let x = row.left() + 27.;
+    let cy = row.center().y;
+    let host = m.slot == HOST_SLOT;
+    let budget = row.width() - 37. - if me { 47. } else { 0. } - if host { 26. } else { 0. };
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        m.name.clone(),
+        medium(15.),
+        FG.gamma_multiply(opacity),
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width(budget.max(1.));
+    let g = ui.painter().layout_job(job);
+    let mut end = x + g.size().x;
+    let truncated = g.elided;
+    ui.painter()
+        .galley(snap(ui, pos2(x, cy - g.size().y / 2.)), g, FG);
+    if truncated {
+        ui.interact(
+            r(x, cy - 15., end - x, 30.),
+            ui.id().with("full-name"),
+            Sense::hover(),
+        )
+        .on_hover_text(&m.name);
+    }
+    let dot = pos2(row.left() + 11., cy);
+    ui.painter()
+        .circle_filled(snap(ui, dot), 3.6, GREEN.gamma_multiply(opacity));
+    ui.interact(
+        Rect::from_center_size(dot, vec2(16., 22.)),
+        ui.id().with("status"),
+        Sense::hover(),
+    )
+    .on_hover_text("Connected");
+    if host {
+        let at = pos2(end + 17., cy);
+        icon(ui, Glyph::Crown, at, 17., ACCENT.gamma_multiply(opacity));
+        ui.interact(
+            Rect::from_center_size(at, vec2(21., 24.)),
+            ui.id().with("host"),
+            Sense::hover(),
+        )
+        .on_hover_text("Host");
+        end += 26.;
+    }
+    if me {
+        label(
+            ui,
+            end + 7.,
+            cy,
+            "(You)",
+            font(14.),
+            QUIET.gamma_multiply(opacity),
+        );
+    }
+}
+
+fn actions_menu(ui: &mut Ui, at: egui::Pos2, slot: u8) -> (bool, bool) {
+    let show = egui::Area::new(ui.id().with(("member-actions", slot)))
+        .order(egui::Order::Foreground)
+        .fixed_pos(at)
+        .movable(false)
+        .show(ui.ctx(), |ui| {
+            let bounds = Rect::from_min_size(ui.min_rect().min, vec2(158., 48.));
+            ui.set_min_size(bounds.size());
+            lift(ui, bounds, 8);
+            box_at(ui, bounds, 8, SURFACE, OUTLINE);
+            let area = bounds.shrink(5.);
+            let hit = ui
+                .interact(area, ui.id().with("kick"), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            hit.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Kick player")
+            });
+            let hover = tween(ui, hit.id, hit.hovered() || hit.has_focus());
+            let fg = mix(ERROR, Color32::from_rgb(255, 152, 152), hover);
+            ui.painter()
+                .rect_filled(area, 5, mix(SURFACE, Color32::from_rgb(72, 35, 39), hover));
+            icon(
+                ui,
+                Glyph::Remove,
+                pos2(area.left() + 21., area.center().y),
+                17.,
+                fg,
+            );
+            label(
+                ui,
+                area.left() + 40.,
+                area.center().y,
+                "Kick player",
+                medium(14.),
+                fg,
+            );
+            hit.clicked()
+        });
+    (
+        show.inner,
+        show.response.clicked_elsewhere() || ui.input(|i| i.key_pressed(egui::Key::Escape)),
+    )
+}
+
+fn waiting(ui: &mut Ui, bounds: Rect, locked: bool, has_code: bool) {
+    let x = bounds.left() + 6.;
+    let y = bounds.top() + 36.;
+    let w = (bounds.width() - 22.).min(427.);
+    line(ui, bounds.left(), bounds.right(), bounds.top());
+    label(
+        ui,
+        x,
+        y,
+        if locked {
+            "Lobby locked"
+        } else {
+            "Waiting for friends"
+        },
+        strong(18.),
+        FG,
+    );
+    let hint = if locked {
+        "Unlock the lobby so friends can join with your invite."
+    } else if has_code {
+        "Send your code to a friend. They can paste it into Play together and press Enter to join."
+    } else {
+        "Share the full invite. Your friends can paste it directly into the lobby code boxes."
+    };
+    paragraph(ui, x, y + 24., w, hint, SECONDARY);
+    if locked {
+        return;
+    }
+    if has_code {
+        label(
+            ui,
+            x,
+            y + 110.,
+            "Joining with a code",
+            medium(14.),
+            SECONDARY,
+        );
+        key(ui, pos2(x + 169., y + 110.), "Ctrl + V", false);
+        icon(ui, Glyph::Right, pos2(x + 216., y + 110.), 15., QUIET);
+        key(ui, pos2(x + 258., y + 110.), "Enter", false);
+    }
+}
 impl ClipSync {
     pub(super) fn room(&mut self, ui: &mut Ui, b: Rect) {
         let Some(room) = &self.room else {
@@ -49,95 +404,121 @@ impl ClipSync {
             .unwrap_or_default();
         let mut action = None;
         let wide = b.width() >= 740.;
-        let top = b.top() + (b.height() - if wide { 572. } else { 742. }).max(0.) / 2.;
-        let footer = b.bottom() - 84.;
+        let top = b.top()
+            + if wide {
+                ((b.height() - 564.) * 0.5).max(0.) + 26.
+            } else {
+                18.
+            };
+        let footer = b.bottom() - if b.width() < 645. { 132. } else { 84. };
         let left = r(
             b.left(),
-            top + 32.,
+            top,
             if wide {
                 (b.width() * 0.38).min(368.)
             } else {
                 b.width()
             },
-            if wide { 388. } else { 192. },
+            if wide { 368. } else { 202. },
         );
+        let right = b.right();
         frame(ui, left, PANEL, EDGE);
-        let x = left.left() + 24.;
-        let y = left.top() + 26.;
-        light(
+        let pad = if b.width() < 620. { 17. } else { 23. };
+        let x = left.left() + pad;
+        let y = left.top() + 22.;
+        if invite(
             ui,
-            left.shrink(5.),
-            pos2(x + 54., y + 60.),
-            vec2(210., 136.),
-            Color32::from_rgba_unmultiplied(224, 111, 53, 18),
-        );
-        label(ui, x, y + 5., "Lobby code", medium(15.), SECONDARY);
-        let no_code = room.code.is_empty();
-        if no_code {
-            label(ui, x, y + 55., "Use the full invite", strong(20.), FG);
-        } else {
-            label(ui, x, y + 55., &room.code, strong(31.), ACCENT);
-            if mini(
-                ui,
-                r(x + 182., y + 37., 36., 36.),
-                "Copy lobby code",
-                Glyph::Copy,
-            ) {
-                ui.ctx().copy_text(room.code.clone());
-                self.feedback = Some(Instant::now());
-                self.message = Some(("Lobby code copied.".into(), false));
-            }
-        }
-        if style::action(
-            ui,
-            r(x, y + 98., 172., 40.),
-            "Copy full invite",
-            Normal,
-            Some(Glyph::Clipboard),
+            r(
+                x,
+                y,
+                if wide { left.width() - 2. * pad } else { 201. },
+                115.,
+            ),
+            room,
+            &mut self.copied,
         ) {
-            ui.ctx().copy_text(room.invite.clone());
             self.feedback = Some(Instant::now());
             self.message = Some(("Full invite copied. Share it privately.".into(), false));
         }
-        let (sx, sy) = if wide {
-            (x, y + 208.)
-        } else {
-            (x + 230., y + 12.)
-        };
+        let sx = if wide { x } else { x + 221. };
+        let sy = if wide { y + 160. } else { y + 4. };
+        let end = left.right() - pad;
         if wide {
-            line(ui, x, left.right() - 24., y + 168.);
+            line(ui, x, end, y + 131.);
         }
         if let Some(app) = self.settings.recorder {
-            logo(ui, app, pos2(sx + 18., sy + 8.), 32.);
-            if wide {
-                self.indicator(app).draw(ui, sx + 48., sy + 19., SECONDARY);
-            }
-            label(
-                ui,
-                sx + 48.,
-                sy + if wide { -4. } else { 7. },
-                if wide || b.width() > 560. {
-                    app.name()
-                } else {
-                    "Recorder"
-                },
-                medium(15.),
-                FG,
-            );
+            logo(ui, app, pos2(sx + 18., sy + 18.), 32.);
+            label(ui, sx + 48., sy + 6., app.name(), medium(15.), FG);
+            self.indicator(app).draw(ui, sx + 48., sy + 29., SECONDARY);
         }
+        let gy = sy + if wide { 86. } else { 75. };
+        if wide {
+            line(ui, sx, end, sy + 59.);
+        }
+        let key_w = key_width(ui, &self.settings.group);
+        let short = end - sx - key_w < 127.;
         label(
             ui,
             sx,
-            sy + 60.,
-            if armed {
-                "Group shortcut"
-            } else {
-                "Clipping paused"
-            },
+            gy,
+            if short { "Shortcut" } else { "Group shortcut" },
             font(14.),
-            if armed { SECONDARY } else { ACCENT },
+            SECONDARY,
         );
-        caps(ui, sx, sy + 94., &self.settings.group);
+        key(ui, pos2(end - key_w / 2., gy), &self.settings.group, false);
+        let auto_confirm =
+            self.ask_auto && room.members.len() > 1 && clips.folder.is_some() && armed;
+        let sharing = if auto_confirm {
+            "Review"
+        } else if clips.automatic {
+            "Automatic"
+        } else {
+            "Manual"
+        };
+        let row = r(sx - 8., gy + 21., end - sx + 16., 38.);
+        let mode = ui
+            .interact(row, ui.id().with("sharing"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        mode.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Button,
+                true,
+                format!("Clip sharing, {sharing}"),
+            )
+        });
+        let hover = tween(ui, mode.id, mode.hovered());
+        ui.painter()
+            .rect_filled(row, 6, Color32::from_white_alpha((hover * 11.) as u8));
+        focus(ui, row, mode.has_focus());
+        label(ui, sx, row.center().y, "Sharing", font(14.), SECONDARY);
+        let tint = if auto_confirm || clips.automatic {
+            ACCENT
+        } else {
+            FG
+        };
+        let len = ui
+            .painter()
+            .layout_no_wrap(sharing.into(), medium(14.), tint)
+            .size()
+            .x;
+        label(
+            ui,
+            end - len - 22.,
+            row.center().y,
+            sharing,
+            medium(14.),
+            tint,
+        );
+        icon(
+            ui,
+            Glyph::Right,
+            pos2(end - 7., row.center().y),
+            15.,
+            mix(SECONDARY, FG, hover),
+        );
+        let open = mode
+            .on_hover_text("Change sharing for this lobby")
+            .clicked();
 
         let list_x = if wide { left.right() + 40. } else { b.left() };
         let list_y = if wide {
@@ -145,7 +526,6 @@ impl ClipSync {
         } else {
             left.bottom() + 16.
         };
-        let right = b.right();
         label(ui, list_x, list_y + 21., "Players", strong(20.), FG);
         label(
             ui,
@@ -158,7 +538,7 @@ impl ClipSync {
         if host
             && style::action(
                 ui,
-                r(right - 144., list_y + 1., 144., 38.),
+                r(right - 136., list_y + 2., 136., 38.),
                 if self.locked {
                     "Unlock lobby"
                 } else {
@@ -174,138 +554,105 @@ impl ClipSync {
         {
             action = Some(Action::Lock(!self.locked));
         }
-        line(ui, list_x, right, list_y + 55.);
-        let t = self.roster.progress(ui);
-        for (i, (slot, name)) in self.roster.before.iter().enumerate() {
-            if !room
-                .members
-                .iter()
-                .any(|m| m.slot == *slot && m.name == *name)
-            {
-                label(
-                    ui,
-                    list_x + 38.,
-                    list_y + 80. + i as f32 * 40.,
-                    name,
-                    medium(15.),
-                    SECONDARY.gamma_multiply((1. - t * 1.6).max(0.)),
-                );
-            }
+        if !host && self.locked {
+            icon(
+                ui,
+                Glyph::Lock,
+                pos2(right - 115., list_y + 20.),
+                16.,
+                QUIET,
+            );
+            label(
+                ui,
+                right - 98.,
+                list_y + 20.,
+                "Lobby locked",
+                medium(14.),
+                SECONDARY,
+            );
         }
-        for (i, m) in room.members.iter().take(8).enumerate() {
+        line(ui, list_x, right, list_y + 55.);
+        let count = room.members.len();
+        let pitch = ((footer - 74. - list_y - 58.) / count.max(1) as f32).clamp(38., 52.);
+        let t = self.roster.progress(ui);
+        let mut at = None;
+        let mut changed = false;
+        for (i, m) in room.members.iter().enumerate() {
             let old = self
                 .roster
                 .before
                 .iter()
                 .position(|(slot, name)| m.slot == *slot && m.name == *name);
             let cy = list_y
-                + 80.
-                + i as f32 * 40.
-                + old.map_or(5., |j| (j as f32 - i as f32) * 40.) * (1. - t);
-            let me = m.slot == room.me;
-            let opacity = if old.is_some() { 1. } else { t };
-            let chip = pos2(list_x + 14., cy);
-            let fill = if me { WARM } else { SURFACE };
-            ui.painter()
-                .circle_filled(chip, 13., fill.gamma_multiply(opacity));
-            let initial = m.name.chars().next().unwrap_or('?').to_ascii_uppercase();
-            center(
-                ui,
-                chip,
-                initial,
-                strong(12.),
-                if me { ACCENT } else { SECONDARY }.gamma_multiply(opacity),
-            );
-            ui.painter().circle(
-                chip + vec2(9., 9.),
-                4.,
-                GREEN.gamma_multiply(opacity),
-                Stroke::new(1.7_f32, BASE),
-            );
-            let limit = right
-                - if self.removing == Some(m.slot) {
-                    138.
-                } else if me || m.slot == HOST_SLOT {
-                    104.
-                } else {
-                    48.
-                };
-            let mut job = egui::text::LayoutJob::simple_singleline(
-                m.name.clone(),
-                medium(15.),
-                FG.gamma_multiply(opacity),
-            );
-            job.wrap = egui::text::TextWrapping::truncate_at_width(limit - list_x - 38.);
-            let text = ui.painter().layout_job(job);
-            ui.painter().galley(
-                snap(ui, pos2(list_x + 38., cy - text.size().y / 2.)),
-                text,
-                FG,
-            );
-            let role = match (me, m.slot == HOST_SLOT) {
-                (true, true) => "Host  ·  You",
-                (true, false) => "You",
-                (false, true) => "Host",
-                _ => "",
-            };
-            if !role.is_empty() {
-                let size = ui
-                    .painter()
-                    .layout_no_wrap(role.into(), font(13.), SECONDARY)
-                    .size();
-                label(ui, right - size.x - 4., cy, role, font(13.), SECONDARY);
-            }
-            if host && !me {
-                ui.push_id(m.slot, |ui| {
-                    if self.removing == Some(m.slot) {
-                        if button(ui, r(right - 126., cy - 16., 86., 32.), "Remove", Danger) {
-                            action = Some(Action::Remove(m.slot));
-                            self.removing = None;
-                        }
-                        if mini(
-                            ui,
-                            r(right - 33., cy - 16., 32., 32.),
-                            "Cancel removal",
-                            Glyph::Close,
-                        ) {
-                            self.removing = None;
-                        }
-                    } else if mini(
+                + 58.
+                + (i as f32 + 0.5) * pitch
+                + old.map_or(4., |j| (j as f32 - i as f32) * pitch) * (1. - t);
+            let allow = host && m.slot != room.me;
+            let row = r(list_x, cy - pitch / 2. + 1., right - list_x, pitch - 2.);
+            ui.push_id(("player", m.slot), |ui| {
+                let hovered = ui.rect_contains_pointer(row) || self.removing == Some(m.slot);
+                let a = tween(ui, ui.id().with("hover"), hovered);
+                ui.painter().rect_filled(row, 6, mix(BASE, PANEL, a));
+                let mut name = row;
+                if allow {
+                    name.max.x -= 40.;
+                }
+                member_name(
+                    ui,
+                    name,
+                    m,
+                    m.slot == room.me,
+                    if old.is_some() { 1. } else { t },
+                );
+                if allow {
+                    if mini(
                         ui,
-                        r(right - 32., cy - 16., 32., 32.),
-                        "Remove player",
-                        Glyph::Remove,
+                        r(right - 36., cy - 16., 32., 32.),
+                        &format!("Actions for {}", m.name),
+                        Glyph::More,
                     ) {
-                        self.removing = Some(m.slot);
+                        self.removing = if self.removing == Some(m.slot) {
+                            None
+                        } else {
+                            Some(m.slot)
+                        };
+                        changed = true;
+                        ui.ctx().request_repaint();
                     }
-                });
+                    if self.removing == Some(m.slot) {
+                        at = Some((
+                            pos2(
+                                right - 158.,
+                                if cy + 72. < footer {
+                                    cy + 17.
+                                } else {
+                                    cy - 65.
+                                },
+                            ),
+                            m,
+                        ));
+                    }
+                }
+            });
+        }
+        if let Some((point, member)) = at {
+            let (kick, outside) = actions_menu(ui, point, member.slot);
+            if kick {
+                action = Some(Action::Remove(member.slot, member.peer.clone()));
+                self.removing = None;
+            } else if outside && !changed {
+                self.removing = None;
             }
         }
-        if room.members.len() == 1 {
-            let mid = pos2((list_x + right) / 2., list_y + 221.);
-            icon(ui, Glyph::Users, mid - vec2(0., 32.), 30., QUIET);
-            center(
+        if count == 1 {
+            waiting(
                 ui,
-                mid + vec2(0., 9.),
-                "Waiting for friends",
-                strong(17.),
-                FG,
-            );
-            center(
-                ui,
-                mid + vec2(0., 36.),
-                if self.locked {
-                    "Unlock the lobby so friends can join."
-                } else {
-                    "Share your invite to bring them into the lobby."
-                },
-                font(13.),
-                SECONDARY,
+                r(list_x, list_y + 118., right - list_x, 218.),
+                self.locked,
+                !room.code.is_empty(),
             );
         }
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.removing = None;
-        }
+
         let mut fade = 1.;
         if let Some(when) = self.feedback
             && matches!(self.message, Some((_, false)))
@@ -337,13 +684,18 @@ impl ClipSync {
                 "Review your clip in Clips before sending it to the lobby.",
                 false,
             )
+        } else if auto_confirm {
+            (
+                "Review the players in Clips before starting automatic sharing.",
+                false,
+            )
         } else if !clips.message.is_empty() {
             (clips.message.as_str(), false)
         } else if clips.automatic {
             ("Automatic sharing is on for these players.", false)
         } else {
             (
-                "Open Clips to share a recording or choose your recorder folder.",
+                "Everyone can request a clip. Review yours in Clips before sharing.",
                 false,
             )
         };
@@ -372,44 +724,46 @@ impl ClipSync {
             notice,
             color,
         );
+
         line(ui, b.left(), right, footer);
-        let cy = footer + 20.;
-        let narrow = b.width() < 590.;
-        let clip_w = if narrow { 144. } else { 184. };
-        let pause_w = if narrow { 84. } else { 112. };
-        let pause_x = right - clip_w - pause_w - 12.;
-        let media_w = if narrow { 92. } else { 128. };
-        let title = if clips.queued > 0 {
-            format!("Clips ({})", clips.queued)
-        } else if clips.sending {
-            "Sending…".into()
-        } else if clips.automatic {
-            "Clips · Auto".into()
-        } else {
-            "Clips".into()
-        };
-        if button(
-            ui,
-            r(pause_x - 12. - media_w, cy, media_w, 44.),
-            &title,
-            if clips.queued > 0 { Primary } else { Normal },
-        ) {
-            self.go(Page::Clips);
-            return;
-        }
+        let small = b.width() < 645.;
+        let cy = footer + if small { 72. } else { 20. };
+        let key_w = key_width(ui, &self.settings.group);
+        let primary_w = (198. + key_w)
+            .min(b.width() - if small { 251. } else { 405. })
+            .max(186.);
+        let pause_x = right - primary_w - 121.;
+        let clip_w = if small { 105. } else { 121. };
         let leave = style::action(
             ui,
-            r(b.left() - 9., cy, if narrow { 122. } else { 140. }, 44.),
+            r(
+                b.left() - 10.,
+                footer + if small { 10. } else { 20. },
+                140.,
+                44.,
+            ),
             if host { "End lobby" } else { "Leave lobby" },
-            Text,
+            Danger,
             Some(Glyph::Exit),
+        );
+        let clips_title = if clips.queued > 0 {
+            format!("Clips ({})", clips.queued)
+        } else {
+            "Clips".to_string()
+        };
+        let open_clips = style::action(
+            ui,
+            r(pause_x - 12. - clip_w, cy, clip_w, 44.),
+            &clips_title,
+            Normal,
+            Some(Glyph::Clips),
         );
         if style::action(
             ui,
-            r(pause_x, cy, pause_w, 44.),
+            r(pause_x, cy, 109., 44.),
             if armed { "Pause" } else { "Resume" },
             Normal,
-            (!narrow).then_some(if armed { Glyph::Pause } else { Glyph::Play }),
+            Some(if armed { Glyph::Pause } else { Glyph::Play }),
         ) {
             if let Some(s) = &self.session {
                 s.set_armed(!armed);
@@ -421,25 +775,40 @@ impl ClipSync {
                     "ClipSync • In lobby"
                 });
             }
+            self.pending = None;
             self.message = None;
             ui.ctx().request_repaint();
         }
-        if button(
+        if self
+            .pending
+            .is_some_and(|p| p.elapsed() > Duration::from_secs(3))
+        {
+            self.pending = None;
+        }
+        if primary(
             ui,
-            r(right - clip_w, cy, clip_w, 44.),
-            "Clip for everyone",
-            if armed { Primary } else { Disabled },
+            r(right - primary_w, cy, primary_w, 44.),
+            &self.settings.group,
+            armed,
+            self.pending.is_some(),
+            self.saved,
         ) {
             action = Some(Action::Clip);
+            self.pending = Some(Instant::now());
+            ui.ctx().request_repaint();
         }
         if let Some(a) = action
             && let Some(s) = &self.session
             && let Err(e) = s.command(a)
         {
+            self.pending = None;
             self.error(e);
         }
         if leave {
             self.leave();
+        } else if open || open_clips {
+            self.removing = None;
+            self.go(Page::Clips);
         }
     }
 }

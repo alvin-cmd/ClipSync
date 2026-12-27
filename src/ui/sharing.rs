@@ -43,7 +43,7 @@ impl Panel {
     }
 }
 
-fn clipped(ui: &Ui, x: f32, y: f32, width: f32, text: String) {
+pub(super) fn clipped(ui: &Ui, x: f32, y: f32, width: f32, text: String) {
     let mut job = egui::text::LayoutJob::simple_singleline(text, font(14.), SECONDARY);
     job.wrap = egui::text::TextWrapping::truncate_at_width(width);
     let g = ui.painter().layout_job(job);
@@ -65,6 +65,10 @@ impl ClipSync {
         let panel = &mut self.sharing;
         panel.poll(&clips);
         let view = clips.view();
+        if self.ask_auto && view.folder.is_some() && room.members.len() > 1 && armed {
+            panel.confirm = true;
+            self.ask_auto = false;
+        }
         let names = room
             .members
             .iter()
@@ -103,7 +107,7 @@ impl ClipSync {
         } else if view.automatic {
             "Automatic sharing"
         } else {
-            "Ask before sending"
+            "Manual sharing"
         };
         label(
             ui,
@@ -118,9 +122,9 @@ impl ClipSync {
         } else if view.automatic {
             "New clips go to the current players. A player change or pause turns this off."
         } else if view.folder.is_some() {
-            "New clips appear for review after a lobby request. Only approved files leave this PC."
+            "Review new clips from this folder before sending them to everyone."
         } else {
-            "Choose a dedicated recorder folder to find new clips after a lobby request, or select a video below."
+            "Review every clip before it goes to the lobby. Automatic sharing requires a dedicated recorder folder."
         };
         paragraph(ui, left, y + 49., w - 44., help, SECONDARY);
         let row = y + section_h - 58.;
@@ -151,28 +155,35 @@ impl ClipSync {
             ) {
                 panel.pick(ui.ctx(), true);
             }
-            if let Some(folder) = &view.folder {
-                let mode_label = if view.automatic {
-                    "Ask before sending"
+            let mode_label = if view.automatic {
+                "Switch to manual"
+            } else {
+                "Automatic…"
+            };
+            if button(
+                ui,
+                r(right - 200., row, 178., 38.),
+                mode_label,
+                if selecting { Disabled } else { Normal },
+            ) {
+                self.ask_auto = false;
+                if view.automatic {
+                    panel.result(clips.automatic(false, &room.members));
+                } else if !armed {
+                    panel.error =
+                        Some("Resume clipping before turning on automatic sharing.".into());
+                } else if names.is_empty() {
+                    panel.error =
+                        Some("Invite a friend first so you can confirm the recipients.".into());
+                } else if !has_folder {
+                    self.ask_auto = true;
+                    panel.pick(ui.ctx(), true);
                 } else {
-                    "Auto-share…"
-                };
-                if button(
-                    ui,
-                    r(right - 200., row, 178., 38.),
-                    mode_label,
-                    if ready || view.automatic {
-                        Normal
-                    } else {
-                        Disabled
-                    },
-                ) {
-                    if view.automatic {
-                        panel.result(clips.automatic(false, &room.members));
-                    } else {
-                        panel.confirm = true;
-                    }
+                    panel.error = None;
+                    panel.confirm = true;
                 }
+            }
+            if let Some(folder) = &view.folder {
                 if mini(
                     ui,
                     r(left + 151., row, 36., 38.),
@@ -281,7 +292,7 @@ impl ClipSync {
             x + 173.,
             fy + if compact { 15. } else { 26. },
             w - 173.,
-            "The host forwards approved clips. Direct connections may reveal your IP.",
+            "The host forwards clips to the players listed above.",
             QUIET,
         );
         if back || ui.input(|i| i.key_pressed(egui::Key::Escape)) {

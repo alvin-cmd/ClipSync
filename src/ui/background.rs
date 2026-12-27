@@ -139,7 +139,7 @@ impl ClipSync {
     pub(super) fn background(&mut self, ctx: &Context) {
         let active = matches!(
             self.page,
-            Page::Choose | Page::Setup | Page::Home | Page::Room
+            Page::Choose | Page::Setup | Page::Preferences | Page::Home | Page::Room
         ) && ctx.input(|i| i.focused && i.viewport().minimized != Some(true));
         if let Some(found) = self.discovery.poll(ctx, active) {
             self.detected = found;
@@ -172,6 +172,7 @@ impl ClipSync {
             self.saving = None;
             match result {
                 Ok(()) => {
+                    self.first_run = false;
                     self.previous = None;
                     self.go(Page::Home);
                 }

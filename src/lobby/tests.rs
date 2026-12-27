@@ -145,7 +145,14 @@ fn one_guest_triggers_three_clients_exactly_once() -> Result<()> {
         assert_eq!(wait_save(guest)?, sender);
         assert!(!matches!(guest.next_event(|| true)?, Some(Event::Save(_))));
     }
-    a.action(Action::Remove(sender))?;
+    a.action(Action::Remove(
+        sender,
+        a.members()
+            .into_iter()
+            .find(|p| p.slot == sender)
+            .unwrap()
+            .peer,
+    ))?;
     assert_eq!(a.members().len(), 2);
     Ok(())
 }
@@ -254,7 +261,11 @@ fn stalled_replies_do_not_hold_up_valid_save_notices() -> Result<()> {
     let h = open_host(&local_node())?;
     let guest = offline(Link::Guest(join_host(&h, "Guest")?));
     assert!(guest.action(Action::Lock(true)).is_err());
-    assert!(guest.action(Action::Remove(HOST_SLOT)).is_err());
+    assert!(
+        guest
+            .action(Action::Remove(HOST_SLOT, String::new()))
+            .is_err()
+    );
     thread::scope(|scope| -> Result<()> {
         let pending = scope.spawn(|| guest.action(Action::Clip));
         let token = next_request(&h)?;
@@ -285,7 +296,14 @@ fn kicked_guests_cannot_complete_pending_requests() -> Result<()> {
         let pending = scope.spawn(|| guest.request(json!("save"), Duration::from_secs(2)));
         let token = next_request(host)?;
         assert!(host.request_current(&token));
-        room.action(Action::Remove(token.slot()))?;
+        room.action(Action::Remove(
+            token.slot(),
+            room.members()
+                .into_iter()
+                .find(|p| p.slot == token.slot())
+                .unwrap()
+                .peer,
+        ))?;
         assert!(room.announce(host, Some(&token)).is_none());
         assert!(!host.request_current(&token));
         assert!(!host.reply(&token, json!(true)));
@@ -293,6 +311,90 @@ fn kicked_guests_cannot_complete_pending_requests() -> Result<()> {
         assert!(guest.request(json!("save"), CLOSE_WAIT).is_err());
         Ok(())
     })
+}
+
+fn until(check: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !check() {
+        assert!(Instant::now() < deadline, "Room state did not converge");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn eight_players_lock_kick_replace_reconnect_and_end() -> Result<()> {
+    let room = offline(Link::Host(open_host(&local_node())?));
+    let Link::Host(host) = &room.link else {
+        unreachable!()
+    };
+    let mut guests = [
+        "Alex",
+        "Bo",
+        "Cam",
+        "Dee",
+        "Eli",
+        "Flo",
+        "WWWWWWWWWWWWWWWWWW",
+    ]
+    .into_iter()
+    .map(|name| Ok(offline(Link::Guest(join_host(host, name)?))))
+    .collect::<Result<Vec<_>>>()?;
+    let synced = |guests: &[Lobby]| {
+        let list = room.members();
+        list.len() == guests.len() + 1 && guests.iter().all(|g| g.members() == list)
+    };
+    until(|| synced(&guests));
+    assert!(join_host(host, "Ninth").is_err());
+    let kicked = guests.pop().unwrap();
+    let id = kicked.slot();
+    let old = room
+        .members()
+        .into_iter()
+        .find(|m| m.slot == id)
+        .unwrap()
+        .peer;
+    assert!(guests[0].action(Action::Remove(id, old.clone())).is_err());
+    assert!(guests[1].action(Action::Lock(true)).is_err());
+    assert!(room.action(Action::Remove(HOST_SLOT, old.clone())).is_err());
+    assert!(room.action(Action::Remove(id, String::new())).is_err());
+    assert!(matches!(
+        room.action(Action::Lock(true))?,
+        Some(Event::Locked(true))
+    ));
+    room.action(Action::Remove(id, old.clone()))?;
+    until(|| synced(&guests));
+    until(|| matches!(&kicked.link, Link::Guest(g) if g.ended().is_some()));
+    assert!(kicked.action(Action::Clip).is_err());
+    assert!(join_host(host, "Waiting").is_err());
+    room.action(Action::Lock(false))?;
+    let player = local_node();
+    let reconnect = || -> Result<Lobby> {
+        let opts = JoinOptions {
+            timeout: Duration::from_secs(5),
+            addrs: host.node().direct_addrs(),
+        };
+        Ok(offline(Link::Guest(player.join(
+            &host.code(),
+            &Hello::new(compat(), "Return"),
+            &opts,
+        )?)))
+    };
+    guests.push(reconnect()?);
+    until(|| synced(&guests));
+    assert_eq!(guests.last().unwrap().slot(), id);
+    assert!(room.action(Action::Remove(id, old)).is_err());
+    drop(guests.pop());
+    until(|| synced(&guests));
+    guests.push(reconnect()?);
+    until(|| synced(&guests));
+    assert_eq!(guests.last().unwrap().slot(), id);
+    drop(room);
+    until(|| {
+        guests
+            .iter()
+            .all(|g| matches!(&g.link,Link::Guest(inner) if inner.ended().is_some()))
+    });
+    Ok(())
 }
 
 fn next_request(host: &HostRoom) -> Result<RequestToken> {

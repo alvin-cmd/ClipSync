@@ -34,9 +34,10 @@ impl Update {
                 | (Room(Event::Members(_)), Room(Event::Members(_)))
                 | (Room(Event::Locked(_)), Room(Event::Locked(_)))
                 | (
-                    Room(Event::Save(_) | Event::Busy) | Message(_) | Failed(_),
-                    Room(Event::Save(_) | Event::Busy) | Message(_) | Failed(_)
+                    Room(Event::Save(_) | Event::Busy),
+                    Room(Event::Save(_) | Event::Busy)
                 )
+                | (Message(_) | Failed(_), Message(_) | Failed(_))
         )
     }
 }
@@ -380,7 +381,7 @@ mod tests {
             feed.post(Update::Message(i.to_string()));
         }
         let mut pending = feed.updates.lock().unwrap();
-        assert_eq!(pending.len(), 3);
+        assert_eq!(pending.len(), 4);
         assert!(matches!(
             pending.pop_front(),
             Some(Update::Room(Event::Members(_)))
@@ -388,6 +389,10 @@ mod tests {
         assert!(matches!(
             pending.pop_front(),
             Some(Update::Room(Event::Locked(false)))
+        ));
+        assert!(matches!(
+            pending.pop_front(),
+            Some(Update::Room(Event::Save(1)))
         ));
         assert!(matches!(pending.pop_front(), Some(Update::Message(s)) if s == "9999"));
     }

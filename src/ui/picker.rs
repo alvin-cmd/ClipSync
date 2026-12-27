@@ -34,7 +34,7 @@ impl ClipSync {
         let large = w >= 865.;
         let first = self.previous.is_none();
         if first && stage.height() >= 151. {
-            steps(ui, x, center_y - 56., false);
+            steps(ui, x, center_y - 56., 1);
         }
         let title_y = center_y
             - if first && stage.height() >= 151. {

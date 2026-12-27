@@ -88,6 +88,31 @@ fn choose_a_recorder_edit_and_cancel_test() {
     assert_eq!(view.app.page, Page::Choose);
 }
 #[test]
+fn sharing_is_opt_in_and_requires_a_folder() {
+    let mut view = Preview::with(Settings::default());
+    view.click(510., 355.);
+    view.click(910., 592.);
+    view.click(910., 592.);
+    assert_eq!(view.app.page, Page::Preferences);
+    assert!(view.app.first_run && !view.app.settings.prefer_auto);
+    view.click(781., 275.);
+    assert!(view.app.settings.prefer_auto);
+    view.click(910., 592.);
+    assert!(view.app.saving.is_none());
+    assert_eq!(view.app.page, Page::Preferences);
+    view.click(235., 275.);
+    view.click(910., 592.);
+    view.wait_for(|a| a.page == Page::Home);
+    assert!(!view.app.first_run && !view.app.settings.prefer_auto);
+    view.click(407., 205.);
+    view.click(781., 399.);
+    assert!(view.app.settings.prefer_auto);
+    view.click(82., 592.);
+    assert_eq!(view.app.page, Page::Home);
+    assert!(!view.app.settings.prefer_auto);
+}
+
+#[test]
 fn segmented_input_and_settings_cancel() {
     let mut cfg = Settings::default();
     cfg.select(Recorder::Medal);
@@ -109,6 +134,8 @@ fn segmented_input_and_settings_cancel() {
     view.frame(vec![Input::Paste("k7M  2Qx".into())]);
     assert_eq!(view.app.invite.value().as_deref(), Some("K7M-2QX"));
     view.click(407., 205.);
+    assert_eq!(view.app.page, Page::Preferences);
+    view.click(898., 180.);
     assert_eq!(view.app.page, Page::Choose);
     view.click(100., 355.);
     assert_eq!(view.app.settings.recorder, Some(Recorder::Nvidia));
@@ -156,6 +183,7 @@ fn all_pages_survive_resize_and_dpi_changes() {
         for page in [
             Page::Choose,
             Page::Setup,
+            Page::Preferences,
             Page::Home,
             Page::Connecting,
             Page::Room,
@@ -213,11 +241,11 @@ fn create_join_pause_leave_and_rejoin_via_full_invite() {
     guest.press(Key::Enter);
     guest.wait_for(|a| a.page == Page::Room);
     host.wait_for(|a| a.room.as_ref().is_some_and(|r| r.members.len() == 2));
-    guest.click(600., 595.);
+    guest.click(551., 595.);
     assert_eq!(guest.app.page, Page::Clips);
     guest.press(Key::Escape);
     assert_eq!(guest.app.page, Page::Room);
-    guest.click(730., 595.);
+    guest.click(693., 595.);
     assert!(!guest.app.session.as_ref().unwrap().armed());
     guest.click(105., 595.);
     assert_eq!(guest.app.page, Page::Home);
@@ -230,6 +258,26 @@ fn create_join_pause_leave_and_rejoin_via_full_invite() {
     host.wait_for(|a| a.room.as_ref().is_some_and(|r| r.members.len() == 2));
     host.click(906., 112.);
     host.wait_for(|a| a.locked);
+    guest.wait_for(|a| a.locked);
+    host.click(906., 112.);
+    host.wait_for(|a| !a.locked);
+    guest.wait_for(|a| !a.locked);
+    host.ctx.style_mut(|s| s.animation_time = 0.);
+    host.frame(vec![]);
+    host.click(956., 224.);
+    assert!(host.app.removing.is_some());
+    host.frame(vec![]);
+    host.click(883., 265.);
+    assert!(host.app.removing.is_none());
+    host.wait_for(|a| a.room.as_ref().is_some_and(|r| r.members.len() == 1));
+    guest.wait_for(|a| a.page == Page::Home);
+    assert!(
+        guest
+            .app
+            .message
+            .as_ref()
+            .is_some_and(|(m, _)| m.contains("removed"))
+    );
     host.click(110., 594.);
     assert_eq!(host.app.page, Page::Home);
     guest.wait_for(|a| a.page == Page::Home);
@@ -243,6 +291,8 @@ fn rapid_navigation_preserves_profile_and_reuses_textures() {
     let mut settled = None;
     for iteration in 0..50 {
         view.click(407., 205.);
+        assert_eq!(view.app.page, Page::Preferences);
+        view.click(898., 180.);
         assert_eq!(view.app.page, Page::Choose);
         view.click(512., 352.);
         assert_eq!(view.app.settings.recorder, Some(Recorder::Discord));

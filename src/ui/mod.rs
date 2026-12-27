@@ -2,6 +2,7 @@ mod art;
 mod background;
 mod code;
 mod picker;
+mod preferences;
 mod room;
 mod setup;
 mod sharing;
@@ -31,6 +32,7 @@ pub const WINDOW: [f32; 2] = [1024., 636.];
 enum Page {
     Choose,
     Setup,
+    Preferences,
     Home,
     Connecting,
     Room,
@@ -43,6 +45,12 @@ pub struct ClipSync {
     tray: Option<Tray>,
     settings: Settings,
     previous: Option<Settings>,
+    first_run: bool,
+    preferences: preferences::Form,
+    ask_auto: bool,
+    copied: Option<Instant>,
+    pending: Option<Instant>,
+    saved: Option<Instant>,
     detected: [Status; 6],
     page: Page,
     invite: code::Invite,
@@ -78,6 +86,7 @@ impl ClipSync {
     }
     fn init(ctx: &Context, mut settings: Settings, detected: [Status; 6]) -> Self {
         style::setup(ctx);
+        let first_run = settings.recorder.is_none();
         let page = match settings.recorder {
             None => {
                 if let Some(one) = recorder::single(&detected) {
@@ -95,6 +104,12 @@ impl ClipSync {
             port: settings.obs_port.to_string(),
             settings,
             previous: None,
+            first_run,
+            preferences: Default::default(),
+            ask_auto: false,
+            copied: None,
+            pending: None,
+            saved: None,
             detected,
             page,
             invite: Default::default(),
@@ -263,6 +278,10 @@ impl ClipSync {
     fn leave(&mut self) {
         self.session = None;
         self.room = None;
+        self.ask_auto = false;
+        self.copied = None;
+        self.saved = None;
+        self.pending = None;
         self.sharing = Default::default();
         self.removing = None;
         self.locked = false;
@@ -279,6 +298,7 @@ impl ClipSync {
         while let Some(update) = self.session.as_ref().and_then(Session::next_update) {
             match update {
                 Update::Joined(hello) => {
+                    self.ask_auto = self.settings.prefer_auto;
                     self.room = Some(hello);
                     self.go(Page::Room);
                     if let Some(tray) = &self.tray {
@@ -299,6 +319,7 @@ impl ClipSync {
                             }
                             Event::Locked(locked) => self.locked = locked,
                             Event::Busy => {
+                                self.pending = None;
                                 self.feedback = Some(Instant::now());
                                 self.message = Some((
                                     "Already requested a clip. Wait three seconds.".into(),
@@ -306,6 +327,8 @@ impl ClipSync {
                                 ))
                             }
                             Event::Save(slot) => {
+                                self.pending = None;
+                                self.saved = Some(Instant::now());
                                 let player = room
                                     .members
                                     .iter()
@@ -318,10 +341,14 @@ impl ClipSync {
                     }
                 }
                 Update::Message(msg) => {
+                    self.pending = None;
                     self.feedback = Some(Instant::now());
                     self.message = Some((msg, false));
                 }
-                Update::Failed(msg) => self.message = Some((msg, true)),
+                Update::Failed(msg) => {
+                    self.pending = None;
+                    self.message = Some((msg, true));
+                }
                 Update::Closed(reason) => {
                     self.leave();
                     self.message = Some((reason.chars().take(148).collect(), true));
@@ -418,7 +445,10 @@ impl ClipSync {
                             Page::Home => 562.,
                             Page::Setup if w < 740. => 686.,
                             Page::Setup => 538.,
-                            Page::Room if w < 740. => 752.,
+                            Page::Preferences if w < 740. => 656.,
+                            Page::Preferences => 560.,
+                            Page::Room if w < 645. => 818.,
+                            Page::Room if w < 740. => 764.,
                             Page::Room => 556.,
                             Page::Clips if w < 720. => 734.,
                             Page::Clips => 564.,
@@ -446,6 +476,7 @@ impl ClipSync {
                         ui.push_id(page, |ui| match page {
                             Page::Choose => self.choose(ui, b),
                             Page::Setup => self.setup(ui, b),
+                            Page::Preferences => self.preferences(ui, b),
                             Page::Home => self.home(ui, b),
                             Page::Connecting => self.connecting(ui, b),
                             Page::Room => self.room(ui, b),

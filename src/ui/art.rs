@@ -34,6 +34,10 @@ pub enum Glyph {
     Pause,
     Success,
     Unlock,
+    Crown,
+    More,
+    Clips,
+    Scissors,
     Remove,
     Exit,
 }
@@ -68,6 +72,10 @@ impl Glyph {
             Pause => include_str!("../../assets/icons/pause.svg"),
             Success => include_str!("../../assets/icons/circle-check.svg"),
             Unlock => include_str!("../../assets/icons/lock-keyhole-open.svg"),
+            Crown => include_str!("../../assets/icons/crown.svg"),
+            More => include_str!("../../assets/icons/ellipsis.svg"),
+            Clips => include_str!("../../assets/icons/clips.svg"),
+            Scissors => include_str!("../../assets/icons/clip.svg"),
             Remove => include_str!("../../assets/icons/user-minus.svg"),
             Exit => include_str!("../../assets/icons/log-out.svg"),
         }

@@ -285,9 +285,13 @@ pub fn action(ui: &mut Ui, area: Rect, title: &str, kind: Kind, glyph: Option<Gl
             mix(OUTLINE, QUIET, hot * 0.5),
         ),
         Text | Danger => (
-            mix(Color32::TRANSPARENT, HOVER, hot),
             if kind == Danger {
-                ERROR
+                mix(Color32::TRANSPARENT, Color32::from_rgb(61, 30, 34), hot)
+            } else {
+                mix(Color32::TRANSPARENT, HOVER, hot)
+            },
+            if kind == Danger {
+                mix(SECONDARY, Color32::from_rgb(255, 123, 128), hot)
             } else {
                 mix(SECONDARY, FG, hot)
             },
@@ -542,10 +546,10 @@ pub fn shortcut_field(ui: &mut Ui, area: Rect, id: &str, value: &mut String) -> 
     }
     false
 }
-pub fn steps(ui: &Ui, x: f32, y: f32, second: bool) {
-    for i in 0..2 {
+pub fn steps(ui: &Ui, x: f32, y: f32, step: usize) {
+    for i in 0..3 {
         let start = pos2(x + i as f32 * 20., y);
-        let color = if i == 0 || second { ACCENT } else { OUTLINE };
+        let color = if i < step { ACCENT } else { OUTLINE };
         ui.painter().add(Shape::convex_polygon(
             [(-1., 3.), (2., -3.), (18., -3.), (15., 3.)]
                 .into_iter()
@@ -555,6 +559,6 @@ pub fn steps(ui: &Ui, x: f32, y: f32, second: bool) {
             Stroke::NONE,
         ));
     }
-    let text = if second { "Step 2 of 2" } else { "Step 1 of 2" };
-    label(ui, x + 48., y, text, medium(13.), SECONDARY);
+    let text = format!("Step {step} of 3");
+    label(ui, x + 68., y, text, medium(13.), SECONDARY);
 }

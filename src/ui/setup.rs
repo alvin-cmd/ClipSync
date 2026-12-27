@@ -30,12 +30,12 @@ impl ClipSync {
         if mini(
             ui,
             r(area.right() - 51., y - 17., 34., 34.),
-            "Edit recorder and shortcuts",
+            "Settings",
             Glyph::Settings,
         ) {
             self.previous = Some(self.settings.clone());
             self.discovery.refresh(ui.ctx(), false);
-            self.go(Page::Choose);
+            self.go(Page::Preferences);
         }
         let split = top + if short { 73. } else { 88. };
         line(ui, x, area.right() - 22., split);
@@ -83,8 +83,8 @@ impl ClipSync {
             },
             31.,
         );
-        if self.previous.is_none() {
-            steps(ui, b.right() - 119., top + 45., true);
+        if self.first_run {
+            steps(ui, b.right() - 141., top + 45., 2);
         }
         let left = r(b.left(), top + 92., pane_w, if wide { 276. } else { 148. });
         self.recorder_info(ui, left, app, true);
@@ -241,6 +241,10 @@ impl ClipSync {
             r(b.right() - 152., footer + 20., 152., 44.),
             if self.saving.is_some() {
                 "Saving…"
+            } else if self.first_run {
+                "Continue"
+            } else if self.previous.is_some() {
+                "Done"
             } else {
                 "Save settings"
             },
@@ -255,7 +259,11 @@ impl ClipSync {
             if let recorder::Target::Keys(_, key) = target {
                 self.settings.key = key.to_string();
             }
-            self.save_settings(ui.ctx());
+            if self.first_run || self.previous.is_some() {
+                self.go(Page::Preferences);
+            } else {
+                self.save_settings(ui.ctx());
+            }
         }
     }
 
@@ -429,7 +437,7 @@ impl ClipSync {
             ui,
             x + 32.,
             fy + 25.,
-            "Any player can request a clip. You control what you share.",
+            "Any player can request a clip. You decide what to share.",
             font(13.),
             SECONDARY,
         );
@@ -437,7 +445,7 @@ impl ClipSync {
             ui,
             x + 32.,
             fy + 46.,
-            "Direct connections may reveal your IP. Only join people you trust.",
+            "Choose Manual or Automatic in Settings. To change it in a lobby, open Clips.",
             font(13.),
             QUIET,
         );

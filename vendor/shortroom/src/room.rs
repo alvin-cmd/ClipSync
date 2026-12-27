@@ -1795,7 +1795,23 @@ impl HostRoom {
     /// Remove `slot` and ban its peer for the lifetime of this room.
     #[must_use]
     pub fn kick(&self, slot: u8, reason: &str) -> bool {
+        self.kick_checked(slot, None, reason)
+    }
+
+    /// Remove only the peer shown in the host's roster when the action was chosen.
+    /// A slot can be reused between drawing the menu and executing the command.
+    #[must_use]
+    pub fn kick_peer(&self, slot: u8, peer: &str, reason: &str) -> bool {
+        self.kick_checked(slot, Some(peer), reason)
+    }
+
+    fn kick_checked(&self, slot: u8, expected: Option<&str>, reason: &str) -> bool {
         let mut state = self.shared.lock();
+        if let Some(expected) = expected
+            && state.members.get(&slot).is_none_or(|m| crate::peer_text(&m.peer) != expected)
+        {
+            return false;
+        }
         let Some(joined) = state.members.remove(&slot) else {
             return false;
         };
