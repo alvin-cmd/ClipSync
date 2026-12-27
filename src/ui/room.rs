@@ -415,14 +415,11 @@ impl ClipSync {
                 s.set_armed(!armed);
             }
             if let Some(tray) = &self.tray {
-                tray.update(
-                    true,
-                    if armed {
-                        "ClipSync • Paused"
-                    } else {
-                        "ClipSync • In lobby"
-                    },
-                );
+                tray.update(if armed {
+                    "ClipSync • Paused"
+                } else {
+                    "ClipSync • In lobby"
+                });
             }
             self.message = None;
             ui.ctx().request_repaint();

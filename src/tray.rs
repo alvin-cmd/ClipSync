@@ -1,17 +1,17 @@
+mod menu;
+mod notice;
+
 use anyhow::{Result, bail};
 use eframe::egui;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::sync::mpsc;
-use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-use windows_sys::Win32::UI::WindowsAndMessaging::*;
+use windows_sys::Win32::{Foundation::POINT, UI::WindowsAndMessaging::*};
 
 pub struct Tray {
     hwnd: isize,
     style: i32,
     icon: TrayIcon,
-    leave: MenuItem,
-    leave_rx: mpsc::Receiver<()>,
+    tip: notice::Tip,
 }
 
 fn show(hwnd: isize, style: i32) {
@@ -32,58 +32,54 @@ impl Tray {
         };
         let hwnd = handle.hwnd.get();
         let style = unsafe { GetWindowLongW(hwnd as _, GWL_EXSTYLE) };
-        let open = MenuItem::new("Open ClipSync", true, None);
-        let leave = MenuItem::new("Leave lobby", false, None);
-        let quit = MenuItem::new("Quit ClipSync", true, None);
-        let menu = Menu::with_items(&[&open, &leave, &PredefinedMenuItem::separator(), &quit])?;
         let icon = TrayIconBuilder::new()
             .with_tooltip("ClipSync")
             .with_icon(Icon::from_rgba(icon.rgba, icon.width, icon.height)?)
             .with_menu_on_left_click(false)
-            .with_menu(Box::new(menu))
+            .with_menu_on_right_click(false)
             .build()?;
-        let (tx, leave_rx) = mpsc::channel();
-        let (open_id, leave_id, quit_id) =
-            (open.id().clone(), leave.id().clone(), quit.id().clone());
+        let owner = icon.window_handle() as isize;
         let ctx = cc.egui_ctx.clone();
-        let redraw = ctx.clone();
-        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
-            if event.id == open_id {
-                show(hwnd, style);
-            }
-            if event.id == leave_id {
-                let _ = tx.send(());
-                show(hwnd, style);
-            }
-            if event.id == quit_id {
-                show(hwnd, style);
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-            ctx.request_repaint();
-        }));
+        let tip = notice::Tip::new(ctx.clone());
+        let dismiss = tip.dismisser();
         TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
-            if matches!(
-                event,
-                TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    button_state: MouseButtonState::Up,
-                    ..
-                }
-            ) {
+            let TrayIconEvent::Click {
+                button,
+                button_state: MouseButtonState::Up,
+                position,
+                ..
+            } = event
+            else {
+                return;
+            };
+            let choice = match button {
+                MouseButton::Left => Some(menu::Choice::Show),
+                MouseButton::Right => menu::pick(
+                    owner as _,
+                    POINT {
+                        x: position.x as i32,
+                        y: position.y as i32,
+                    },
+                ),
+                _ => None,
+            };
+            if let Some(action) = choice {
+                dismiss();
                 show(hwnd, style);
-                redraw.request_repaint();
+                if matches!(action, menu::Choice::Exit) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                ctx.request_repaint();
             }
         }));
         Ok(Self {
             hwnd,
             style,
             icon,
-            leave,
-            leave_rx,
+            tip,
         })
     }
-    pub fn update(&self, in_room: bool, tip: &str) {
-        self.leave.set_enabled(in_room);
+    pub fn update(&self, tip: &str) {
         let _ = self.icon.set_tooltip(Some(tip));
     }
     pub fn hide(&self) {
@@ -95,8 +91,11 @@ impl Tray {
             SetWindowLongW(self.hwnd as _, GWL_EXSTYLE, tool);
             ShowWindow(self.hwnd as _, SW_MINIMIZE);
         }
+        self.tip.show();
     }
-    pub fn leaving(&self) -> bool {
-        self.leave_rx.try_recv().is_ok()
+    pub fn poll(&self) {
+        if self.tip.reopen() {
+            show(self.hwnd, self.style);
+        }
     }
 }

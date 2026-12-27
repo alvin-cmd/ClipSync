@@ -268,13 +268,13 @@ impl ClipSync {
         self.locked = false;
         self.invite.clear();
         if let Some(tray) = &self.tray {
-            tray.update(false, "ClipSync");
+            tray.update("ClipSync");
         }
         self.go(Page::Home);
     }
     fn events(&mut self) {
-        if self.tray.as_ref().is_some_and(Tray::leaving) {
-            self.leave();
+        if let Some(tray) = &self.tray {
+            tray.poll();
         }
         while let Some(update) = self.session.as_ref().and_then(Session::next_update) {
             match update {
@@ -282,10 +282,10 @@ impl ClipSync {
                     self.room = Some(hello);
                     self.go(Page::Room);
                     if let Some(tray) = &self.tray {
-                        tray.update(
-                            true,
-                            &format!("ClipSync • {} to clip for everyone", self.settings.group),
-                        );
+                        tray.update(&format!(
+                            "ClipSync • {} to clip for everyone",
+                            self.settings.group
+                        ));
                     }
                 }
                 Update::Room(event) => {
