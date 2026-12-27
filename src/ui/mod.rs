@@ -4,6 +4,7 @@ mod code;
 mod picker;
 mod room;
 mod setup;
+mod status;
 mod style;
 #[cfg(test)]
 mod tests;
@@ -51,6 +52,8 @@ pub struct ClipSync {
     countdown: Option<Instant>,
     testing: Option<mpsc::Receiver<Result<String>>>,
     discovery: Discovery,
+    replay: Option<recorder::ReplayMonitor>,
+    editing_obs: bool,
     saving: Option<mpsc::Receiver<Result<()>>>,
     removing: Option<u8>,
     roster: room::Roster,
@@ -99,6 +102,8 @@ impl ClipSync {
             countdown: None,
             testing: None,
             discovery: Default::default(),
+            replay: None,
+            editing_obs: false,
             saving: None,
             removing: None,
             roster: Default::default(),
@@ -179,6 +184,8 @@ impl ClipSync {
     }
 
     fn go(&mut self, page: Page) {
+        self.editing_obs = false;
+        self.replay = None;
         if page == Page::Choose {
             self.film.restart();
         }

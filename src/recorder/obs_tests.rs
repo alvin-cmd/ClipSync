@@ -10,6 +10,7 @@ use tokio_websockets::{Message, ServerBuilder};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Scenario {
     Active,
+    Monitor,
     Disabled,
     Declined,
     Cancelled,
@@ -94,7 +95,24 @@ async fn fake_obs(listener: TcpListener, case: Scenario) -> Result<()> {
         ))
         .await?;
     }
-    if matches!(case, Scenario::Disabled | Scenario::Cancelled) {
+    if case == Scenario::Monitor {
+        assert_eq!(identify["d"]["eventSubscriptions"], 64);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        ws.send(Message::text(
+            json!({
+                "op": 5, "d": {"eventType":"ReplayBufferStateChanged","eventIntent":64,
+                  "eventData":{"outputActive":false,"outputState":"OBS_WEBSOCKET_OUTPUT_STOPPED"}}
+            })
+            .to_string(),
+        ))
+        .await?;
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        ws.send(Message::close(None, "")).await?;
+    }
+    if matches!(
+        case,
+        Scenario::Disabled | Scenario::Cancelled | Scenario::Monitor
+    ) {
         while let Some(Ok(message)) = ws.next().await {
             assert!(message.as_text().is_none(), "unexpected OBS request");
         }
@@ -139,11 +157,36 @@ fn obs_requires_a_running_buffer_and_checks_the_save_response() -> Result<()> {
                     Scenario::Cancelled => "cancelled",
                     Scenario::AuthDenied | Scenario::InvalidHello => "Cannot connect",
                     Scenario::Stalled => "timed out",
+                    Scenario::Monitor => unreachable!("read-only test uses a separate connection"),
                 };
                 let message = format!("{:#}", result.unwrap_err());
                 assert!(message.contains(reason), "{case:?} produced {message}");
                 assert!(!message.contains("private OBS error text"));
             }
+            Ok(())
+        })
+}
+
+#[test]
+fn live_monitor_observes_changes_without_requesting_a_save() -> Result<()> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let port = listener.local_addr()?.port();
+            let server = tokio::spawn(fake_obs(listener, Scenario::Monitor));
+            let monitor = super::ReplayMonitor::start(&Default::default(), port, String::new());
+            for expected in [Some(true), Some(false), None] {
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    while monitor.active() != expected {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .with_context(|| format!("missing status {expected:?}"))?;
+            }
+            server.await??;
             Ok(())
         })
 }

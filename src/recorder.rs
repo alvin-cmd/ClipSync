@@ -1,3 +1,6 @@
+mod replay;
+pub use replay::ReplayMonitor;
+
 use crate::shortcut::Shortcut;
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
@@ -397,13 +400,7 @@ async fn obs_save(
     timeout: Duration,
 ) -> Result<String> {
     tokio::time::timeout(timeout, async {
-        let client = obws::Client::connect(
-            "127.0.0.1",
-            port,
-            (!password.is_empty()).then_some(password),
-        )
-        .await
-        .map_err(|_| {
+        let client = replay::connect(port, password, false).await.map_err(|_| {
             anyhow!("Cannot connect to OBS. Check the WebSocket server, port and password.")
         })?;
         let replay = client.replay_buffer();

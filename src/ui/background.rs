@@ -150,6 +150,17 @@ impl ClipSync {
                 self.settings.select(one);
             }
         }
+        let obs = self.detected[Recorder::Obs as usize] == Status::Running
+            && (self.settings.recorder == Some(Recorder::Obs) || self.page == Page::Choose);
+        if !obs || self.discovery.failed || self.editing_obs || self.settings.obs_port == 0 {
+            self.replay = None;
+        } else if active && !cfg!(test) && self.replay.is_none() {
+            self.replay = Some(recorder::ReplayMonitor::start(
+                ctx,
+                self.settings.obs_port,
+                self.settings.password.clone(),
+            ));
+        }
         if let Some(rx) = &self.saving {
             let result = match rx.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => return,

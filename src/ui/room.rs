@@ -105,19 +105,7 @@ impl ClipSync {
         if let Some(app) = self.settings.recorder {
             logo(ui, app, pos2(sx + 18., sy + 8.), 32.);
             if wide {
-                label(
-                    ui,
-                    sx + 48.,
-                    sy + 19.,
-                    match (app, self.detected[app as usize]) {
-                        (Recorder::Other, _) => "Custom hotkey",
-                        (_, Status::Running) => "Running",
-                        (_, Status::Installed) => "Installed",
-                        _ => "Not detected",
-                    },
-                    font(13.),
-                    SECONDARY,
-                );
+                self.indicator(app).draw(ui, sx + 48., sy + 19., SECONDARY);
             }
             label(
                 ui,

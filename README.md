@@ -50,7 +50,9 @@ Each player needs [ClipSync on Windows](#build-for-windows) and a recorder with 
 | SteelSeries GG | Enable Moments, then enter its capture shortcut. |
 | Other recorders | Choose **Custom hotkey** for apps that accept a global keyboard shortcut. Type a shortcut such as `Ctrl+F8` into the editor. |
 
-**Running** means ClipSync found the process. Check that the replay buffer is on. Windows can send the same shortcut to several apps, and some games ignore simulated input. A sent shortcut or an accepted OBS request does not guarantee a file was written.
+**App running** means ClipSync found the process. Use **Test clip** in recorder setup and check for a new file. A successful shortcut alone can’t confirm that clipping is enabled. Some games ignore simulated input, and more than one app may listen for the same shortcut.
+
+Only OBS can currently report **Ready** (Replay Buffer active) or **Clipping disabled** (buffer stopped). A lost connection returns the indicator to **App running**. **Installed** means the recorder is closed. **Not detected** means the scan found no installation or process.
 
 ## Lobbies
 

@@ -42,6 +42,6 @@ Run `cargo test --release --locked` on Windows. The default suite disables recor
 4. Pause, repeat the request and verify that no new local clip appears. Leave the lobby and repeat.
 5. Check full-screen capture, sleep and resume, and hotkey conflicts with the overlays you actually use.
 
-A green process indicator only confirms the app is running. The recorder controls file creation, clip length, storage and game compatibility.
+With Discord open and Clips disabled, check for amber **App running**, even after sending a shortcut. In OBS, toggle Replay Buffer and check for **Ready** and **Clipping disabled**. Disconnect the WebSocket server and check that green clears. The recorder controls file creation, clip length and game compatibility.
 
 [Gameplay asset credits](../THIRD_PARTY_NOTICES.md#replay-preview)

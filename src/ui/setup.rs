@@ -16,25 +16,7 @@ impl ClipSync {
         );
         logo(ui, app, pos2(x + 20., y), 39.);
         label(ui, x + 60., y - 10., app.name(), strong(16.), FG);
-        let running = self.detected[app as usize] == Status::Running;
-        let info = match (app, self.detected[app as usize]) {
-            (Recorder::Other, _) => "Custom hotkey",
-            (_, Status::Running) => "Running",
-            (_, Status::Installed) => "Installed",
-            _ => "Not detected",
-        };
-        if running {
-            ui.painter()
-                .circle_filled(pos2(x + 64., y + 13.), 3., GREEN);
-        }
-        label(
-            ui,
-            x + 60. + if running { 14. } else { 0. },
-            y + 13.,
-            info,
-            font(13.),
-            SECONDARY,
-        );
+        self.indicator(app).draw(ui, x + 60., y + 13., SECONDARY);
         if editing {
             if short {
                 paragraph(ui, x, top + 69., area.width() - 44., app.hint(), SECONDARY);
@@ -139,7 +121,17 @@ impl ClipSync {
                 256,
                 true,
             );
-            port.changed() || pass.changed()
+            let editing = port.has_focus() || pass.has_focus();
+            if editing != self.editing_obs {
+                self.editing_obs = editing;
+                ui.ctx().request_repaint();
+            }
+            if port.changed() || pass.changed() {
+                self.replay = None;
+                true
+            } else {
+                false
+            }
         } else {
             label(
                 ui,

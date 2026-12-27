@@ -95,6 +95,7 @@ impl ClipSync {
                 Glyph::Refresh
             }),
         ) {
+            self.replay = None;
             self.discovery.refresh(ui.ctx(), true);
         }
 
@@ -112,6 +113,9 @@ impl ClipSync {
                 .interact(tile, ui.id().with(("recorder", i)), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             if hit.clicked() {
+                if self.settings.recorder != Some(app) {
+                    self.replay = None;
+                }
                 self.settings.select(app);
                 ui.ctx().request_repaint();
             }
@@ -122,12 +126,8 @@ impl ClipSync {
                 Recorder::Nvidia if tile_w < 270. => "ShadowPlay",
                 _ => app.name(),
             };
-            let info = match (app, self.detected[i]) {
-                (Recorder::Other, _) => "Other recorders",
-                (_, Status::Running) => "Running",
-                (_, Status::Installed) => "Installed",
-                _ => "Not detected",
-            };
+            let status = self.indicator(app);
+            let info = status.label;
             hit.widget_info(|| {
                 egui::WidgetInfo::selected(
                     egui::WidgetType::RadioButton,
@@ -202,21 +202,8 @@ impl ClipSync {
                 strong(if tile_w < 270. { 14. } else { 16. }),
                 mix(Color32::from_gray(220), FG, live.max(hover).max(on)),
             );
-            if live > 0. {
-                ui.painter().circle_filled(
-                    snap(ui, pos2(tx + 3., cy + 13.)),
-                    3.3,
-                    GREEN.gamma_multiply(live),
-                );
-            }
-            label(
-                ui,
-                tx + live * 13.,
-                cy + 13.,
-                info,
-                font(13.),
-                mix(QUIET, Color32::from_gray(199), live),
-            );
+            status.draw(ui, tx, cy + 13., mix(QUIET, Color32::from_gray(199), live));
+            hit.on_hover_text(status.help);
             if on > 0. {
                 let p = pos2(tile.right() - 16., tile.top() + 16.);
                 ui.painter()
