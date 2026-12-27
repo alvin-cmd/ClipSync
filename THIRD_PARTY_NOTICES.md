@@ -1,4 +1,8 @@
-# Third-party assets
+# Third-party notices
+
+The [MIT license](LICENSE) covers the original ClipSync code. Third-party assets and dependencies retain their respective licenses. [Shortroom](vendor/README.md) includes local changes and is used under its [MIT license](vendor/shortroom/LICENSE-MIT).
+
+## Interface
 
 The recorder names and marks identify compatible apps. They belong to their respective owners. ClipSync is independent of those companies and projects.
 
