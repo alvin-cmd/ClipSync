@@ -35,6 +35,8 @@ Each player needs [ClipSync on Windows](#build-for-windows) and a recorder with 
 4. **Start a lobby.** Enter your nickname, select **Create lobby** and click the code to copy it. Send it privately. Friends can paste a six-character code or a full invite and press **Enter**.
 5. **Save a play.** Anyone can press **F9** or their chosen group shortcut. In **Clips**, preview your recording and select **Send to all** or **Keep local**.
 
+Open [**Settings**](docs/screens/config.png) with the gear beside Minimize or press `Ctrl+,`. Select a shortcut to edit it. You can save changes without leaving your lobby.
+
 Click **×** to keep ClipSync running in the system tray. Click the tray icon to reopen it, or right-click for **Show menu** and **Exit**. Select **Don’t show again** to turn off the tray reminder.
 
 <p align="center">
@@ -51,7 +53,7 @@ Click **×** to keep ClipSync running in the system tray. Click the tray icon to
 | [Medal](https://medal.tv/learn/how-to-clip-on-pc) | Use Clips mode and check the capture key, typically `F8`. Full Session mode adds a bookmark. |
 | [OBS Studio](https://obsproject.com/kb/remote-control-guide) | Start Replay Buffer. Enable the local WebSocket server under **Tools**. Use OBS 30.2 or newer with obs-websocket 5.5 or a later 5.x release. Confirm the port and enter the password each session. |
 | SteelSeries GG | Enable Moments, then enter its capture shortcut. |
-| Other recorders | Choose **Custom hotkey** for apps that accept a global keyboard shortcut. Type a shortcut such as `Ctrl+F8` into the editor. |
+| Other recorders | Choose **Other recorder** for apps that accept a global keyboard shortcut. Type a shortcut such as `Ctrl+F8` into the editor. |
 
 **App running** means ClipSync found the process. Use **Test clip** in recorder setup and check for a new file. A successful shortcut alone can’t confirm that clipping is enabled. Some games ignore simulated input, and more than one app may listen for the same shortcut.
 
@@ -65,11 +67,11 @@ Only OBS can currently report **Ready** (Replay Buffer active) or **Clipping dis
 
 The host accepts one request every three seconds, including when two players hit their keys together. Each player’s recorder saves its own replay buffer. Network latency affects the timing, and buffer lengths can differ. The shortcut synchronizes the request. Each video keeps its original timing and audio.
 
-The crown marks the host. A green dot beside a name means the player is connected. Hover over the recorder on the right for the status reported by that player’s PC. **Ready** means their OBS replay buffer is active. It cannot guarantee that a particular save succeeded.
+The crown marks the host. A green dot beside a name means the player is connected. Hover over a [recorder logo](docs/screens/hover.png) on the right to see the status reported by that player’s PC. **Ready** means their OBS replay buffer is active. It cannot guarantee that a particular save succeeded.
 
 - **Invite** a friend by clicking the orange code. **Copy full invite** also works when short-code lookup is unavailable.
 - **Lock lobby** blocks new joins. **Unlock lobby** lets friends join or reconnect.
-- **Kick player** is in the host’s three-dot menu beside a guest. It closes that connection and rejects further requests from it. A new identity can still join an unlocked lobby with the invite.
+- To **kick a guest**, open their three-dot menu and check the name on the [kick button](docs/screens/remove.png) before selecting it. This closes their connection and rejects further requests from it. A new identity can still join an unlocked lobby with the invite.
 - **Leave lobby** disconnects a guest. **End lobby** disconnects everyone. The next lobby gets a new invite.
 
 ### Clip sharing
@@ -77,7 +79,7 @@ The crown marks the host. A green dot beside a name means the player is connecte
 **Manual** keeps clips on your PC until you choose **Send to all**. In the lobby, open **Clips** or click the **Sharing** row. Pick a file with **Choose clip** or choose a dedicated recorder output folder. ClipSync looks for one new, finished file there for up to 12 seconds after a successful save request. It skips nested folders and ambiguous matches. For in-app libraries, export the clip first.
 
 - **Preview** opens the selected local clip in your player. **Keep local** removes it from the review queue and leaves the original alone.
-- **Automatic** asks you to review the players once. Choose **Enable for this lobby** to send matching new videos and their audio to everyone listed. ClipSync cannot prove which app created the file. Use a folder reserved for game clips.
+- Choose **Switch to automatic…** to review the recipients. Select **Enable for this lobby** to send matching new videos and their audio to everyone listed. ClipSync cannot prove which app created the file. Use a folder reserved for game clips.
 - **Switch to manual** stops automatic sends. Changing the player list or folder, pausing, or leaving also turns them off. The preference in Settings stays saved.
 - **Open inbox** shows received files in `%LOCALAPPDATA%\ClipSync\Inbox`. They never open automatically. Supported formats are MP4, MOV, WebM and MKV up to 512 MiB each. Incoming transfers share a 2 GiB lobby budget and a 4 GiB inbox budget, with at least 8 MiB charged per file.
 

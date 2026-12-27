@@ -12,6 +12,12 @@ These are Windows release-mode renders. The capture build starts each screen wit
 
 [Sharing setup](screens/sharing-setup.png) · [Automatic sharing setup](screens/automatic.png) · [Settings](screens/settings.png)
 
+## Settings
+
+Open the gear or press `Ctrl+,` to edit your shortcuts. You can keep a lobby open while you make changes. If you have unsaved edits, the back arrow lets you keep editing or discard them.
+
+[Settings in a lobby](screens/config.png) · [Discard changes](screens/discard.png) · [Conflicting shortcuts](screens/badkey.png) · [Conflict in a short window](screens/shortConflict.png)
+
 ## Create or join
 
 [![The lobby code entry, with six filled segments](screens/play-together.png)](screens/play-together.png)
@@ -31,11 +37,15 @@ These are Windows release-mode renders. The capture build starts each screen wit
 
 [Copied code](screens/copied.png) · [Kick menu](screens/remove.png) · [Paused](screens/paused.png) · [Long names](screens/long-names.png) · [Narrow window](screens/narrow-lobby.png)
 
+[Recorder status](screens/hover.png) · [OBS replay status](screens/remote.png) · [Multilingual names](screens/duplicated.png) · [Long name in the kick menu](screens/removeLong.png)
+
 ## Clip sharing
 
 [![Review before sending](screens/review.png)](screens/review.png)
 
 [Choose a clip or folder](screens/clips.png) · [Automatic sharing confirmation](screens/auto-share.png) · [Narrow window](screens/narrow-review.png)
+
+[Sending a clip](screens/firstclip.png) · [Sending with more clips pending](screens/sending.png)
 
 ## What the tests cover
 
@@ -46,7 +56,7 @@ Run `cargo test --release --locked` on Windows. The default suite disables recor
 | Recorder discovery | Windows process enumeration and fixtures for installed, running, closed and restarted apps. Failed scans preserve the previous result. |
 | Save requests | Shortcut conflicts, partial key delivery, canceled requests and a local OBS protocol simulator. The simulator exercises disabled replay, rejected saves, bad replies and timeouts. |
 | Lobbies | Real local peer traffic with in-memory discovery. Tests cover up to eight players, simultaneous requests, recorder status, pause, locking, kicking with a pending request, reused slots, reconnects and host shutdown. |
-| UI | First-run sharing, canceled settings, keyboard selection, invite paste, invalid characters, kick menu, rapid page changes and resizing at five render scales. |
+| UI | First-run sharing, unsaved edits, saving and canceling settings during a lobby, keyboard selection, invite paste, invalid characters, kick menu, rapid navigation and resizing at five render scales. |
 | Sharing | Three loopback peers exchange synthetic files. Check approval, receiver counts, exact contents, folder matching, overlapping saves and cancellation when the roster changes. |
 | Storage | Missing and corrupted files, atomic replacement and exclusion of OBS passwords from saved settings. |
 
