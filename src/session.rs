@@ -2,7 +2,7 @@ use crate::clips::Clips;
 use crate::lobby::presence::{Exchange, Reports};
 use crate::lobby::{Action, COOLDOWN, Event, Lobby, Welcome, nickname};
 use crate::recorder::{Settings, Target};
-use crate::shortcut::Binding;
+use crate::shortcut::{Binding, Shortcut};
 use anyhow::{Result, bail, ensure};
 use eframe::egui;
 use std::collections::VecDeque;
@@ -66,6 +66,8 @@ impl Feed {
 #[derive(Default)]
 struct State {
     closed: AtomicBool,
+    capturing: AtomicBool,
+    binding_generation: AtomicUsize,
     epoch: AtomicUsize,
 }
 impl State {
@@ -133,9 +135,39 @@ impl Drop for Opening {
     }
 }
 
+// A settings change only replaces the local hotkey and output route. The
+// lobby, peer identities, cooldown, pause state and incoming transfers stay live.
+struct Route {
+    group: Shortcut,
+    target: Target,
+    binding: Option<Binding>,
+}
+
+fn bind(
+    group: Shortcut,
+    generation: usize,
+    state: Arc<State>,
+    tx: mpsc::SyncSender<Command>,
+) -> Result<Option<Binding>> {
+    if cfg!(test) {
+        return Ok(None);
+    }
+    Binding::start(group, move || {
+        let command = Command::new(Action::Clip, &state);
+        if command.epoch.is_some()
+            && !state.capturing.load(Ordering::Acquire)
+            && state.binding_generation.load(Ordering::Acquire) == generation
+        {
+            let _ = tx.try_send(command);
+        }
+    })
+    .map(Some)
+}
+
 pub struct Session {
     pub clips: Clips,
     pub reports: Reports,
+    route: Arc<Mutex<Route>>,
     tx: mpsc::SyncSender<Command>,
     updates: Arc<Mutex<VecDeque<Update>>>,
     state: Arc<State>,
@@ -154,7 +186,13 @@ impl Session {
         let state = Arc::new(State::default());
         let clips = Clips::new(ctx);
         let reports = Reports::default();
+        let route = Arc::new(Mutex::new(Route {
+            group,
+            target,
+            binding: None,
+        }));
         let this = Self {
+            route: route.clone(),
             clips: clips.clone(),
             reports: reports.clone(),
             tx: tx.clone(),
@@ -184,19 +222,16 @@ impl Session {
                 }
                 clips.start(Arc::downgrade(&lobby))?;
                 clips.roster(&welcome.members);
-                let enabled = state.clone();
-                let _binding = if cfg!(test) {
-                    None
-                } else {
-                    Some(Binding::start(group, move || {
-                        if enabled.ticket().is_some() {
-                            let _ = tx.try_send(Command::new(Action::Clip, &enabled));
-                        }
-                    })?)
-                };
+                let binding = bind(group, 0, state.clone(), tx)?;
+                route.lock().unwrap().binding = binding;
                 let dispatch = Dispatch {
                     state: state.clone(),
-                    recorder: start_output(target, state.clone(), feed.clone(), clips.clone())?,
+                    recorder: start_output(
+                        Arc::downgrade(&route),
+                        state.clone(),
+                        feed.clone(),
+                        clips.clone(),
+                    )?,
                     feed: feed.clone(),
                 };
 
@@ -278,6 +313,72 @@ impl Session {
     pub fn armed(&self) -> bool {
         self.state.ticket().is_some()
     }
+    #[cfg(test)]
+    pub(crate) fn uses_profile(&self, settings: &Settings) -> bool {
+        let route = self.route.lock().unwrap();
+        settings
+            .route()
+            .is_ok_and(|(group, target)| route.group == group && route.target == target)
+    }
+
+    pub fn capture_shortcut(&self, editing: bool) {
+        self.state.capturing.store(editing, Ordering::Release);
+    }
+
+    pub fn save_changes(
+        &self,
+        previous: &Settings,
+        profile: Settings,
+    ) -> impl FnOnce() -> Result<()> + use<> {
+        let route = self.route.clone();
+        let state = self.state.clone();
+        let tx = self.tx.clone();
+        let clips = self.clips.clone();
+        let folder_changed =
+            previous.clip_folder != profile.clip_folder || previous.recorder != profile.recorder;
+        let turn_off = previous.prefer_auto && !profile.prefer_auto;
+        move || {
+            let (group, target) = profile.route()?;
+            if folder_changed && let Some(path) = &profile.clip_folder {
+                crate::clips::check_folder(path)?;
+            }
+            // Reserve the new combination before committing anything. A failed
+            // registration or disk write leaves the previous binding intact.
+            let changed = route.lock().unwrap().group != group;
+            let generation = state
+                .binding_generation
+                .load(Ordering::Acquire)
+                .wrapping_add(1);
+            let next = if changed {
+                bind(group, generation, state.clone(), tx)?
+            } else {
+                None
+            };
+            profile.save()?;
+            let mut active = route.lock().unwrap();
+            if changed {
+                state
+                    .binding_generation
+                    .store(generation, Ordering::Release);
+            }
+            if active.target != target || changed {
+                state.epoch.fetch_add(2, Ordering::AcqRel);
+            }
+            active.target = target;
+            if folder_changed {
+                clips.replace_folder(profile.clip_folder);
+            } else if turn_off {
+                clips.automatic(false, &[])?;
+            }
+            if changed {
+                active.group = group;
+                let old = std::mem::replace(&mut active.binding, next);
+                drop(active);
+                drop(old);
+            }
+            Ok(())
+        }
+    }
     pub fn set_armed(&self, enabled: bool) {
         self.state.set_armed(enabled);
         self.clips.pause(!enabled);
@@ -327,7 +428,12 @@ struct Output {
     busy: Arc<AtomicBool>,
 }
 
-fn start_output(target: Target, state: Arc<State>, feed: Feed, clips: Clips) -> Result<Output> {
+fn start_output(
+    route: std::sync::Weak<Mutex<Route>>,
+    state: Arc<State>,
+    feed: Feed,
+    clips: Clips,
+) -> Result<Output> {
     let (tx, jobs) = mpsc::sync_channel(1);
     let output = Output {
         tx,
@@ -339,6 +445,10 @@ fn start_output(target: Target, state: Arc<State>, feed: Feed, clips: Clips) -> 
         .spawn(move || {
             for epoch in jobs {
                 let active = || state.ticket() == Some(epoch);
+                let Some(route) = route.upgrade() else {
+                    break;
+                };
+                let target = route.lock().unwrap().target.clone();
                 if active() {
                     let capture = clips.capture();
                     let result = target.trigger_while(active);

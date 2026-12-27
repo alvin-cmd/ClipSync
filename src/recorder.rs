@@ -216,7 +216,7 @@ pub fn single(status: &[Status; 6]) -> Option<Recorder> {
     found.next().is_none().then_some(first)
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub player: String,
@@ -358,7 +358,7 @@ fn unique_suffix() -> String {
     format!("{}-{ts}", std::process::id())
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Target {
     Keys(Recorder, Shortcut),
     Obs(u16, String),

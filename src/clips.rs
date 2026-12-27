@@ -148,6 +148,11 @@ impl Clips {
         if let Some(path) = &folder {
             files::check_folder(path)?;
         }
+        self.replace_folder(folder);
+        Ok(())
+    }
+
+    pub(crate) fn replace_folder(&self, folder: Option<PathBuf>) {
         self.update(|q| {
             q.generation += 1;
             q.watching = false;
@@ -155,7 +160,6 @@ impl Clips {
             q.view.automatic = false;
             q.view.message.clear();
         });
-        Ok(())
     }
 
     pub fn automatic(&self, enabled: bool, recipients: &[Member]) -> Result<()> {
