@@ -4,6 +4,7 @@ mod code;
 mod picker;
 mod room;
 mod setup;
+mod sharing;
 mod status;
 mod style;
 #[cfg(test)]
@@ -33,6 +34,7 @@ enum Page {
     Home,
     Connecting,
     Room,
+    Clips,
 }
 
 pub struct ClipSync {
@@ -47,6 +49,7 @@ pub struct ClipSync {
     port: String,
     session: Option<Session>,
     room: Option<Welcome>,
+    sharing: sharing::Panel,
     locked: bool,
     message: Option<(String, bool)>,
     countdown: Option<Instant>,
@@ -97,6 +100,7 @@ impl ClipSync {
             invite: Default::default(),
             session: None,
             room: None,
+            sharing: Default::default(),
             locked: false,
             message: None,
             countdown: None,
@@ -259,6 +263,7 @@ impl ClipSync {
     fn leave(&mut self) {
         self.session = None;
         self.room = None;
+        self.sharing = Default::default();
         self.removing = None;
         self.locked = false;
         self.invite.clear();
@@ -287,6 +292,7 @@ impl ClipSync {
                     if let Some(room) = &mut self.room {
                         match event {
                             Event::Members(members) => {
+                                self.sharing.confirm = false;
                                 self.removing = None;
                                 self.roster.changed(&room.members, &members);
                                 room.members = members;
@@ -414,6 +420,8 @@ impl ClipSync {
                             Page::Setup => 538.,
                             Page::Room if w < 740. => 752.,
                             Page::Room => 556.,
+                            Page::Clips if w < 720. => 734.,
+                            Page::Clips => 564.,
                             Page::Connecting => 350.,
                         };
                         let h = (area.height() - window::BAR).min(686.).max(min);
@@ -441,6 +449,7 @@ impl ClipSync {
                             Page::Home => self.home(ui, b),
                             Page::Connecting => self.connecting(ui, b),
                             Page::Room => self.room(ui, b),
+                            Page::Clips => self.clip_panel(ui, b),
                         });
                     });
                 if page != self.page {

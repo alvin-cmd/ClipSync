@@ -42,6 +42,11 @@ impl ClipSync {
         };
         let host = room.me == HOST_SLOT;
         let armed = self.session.as_ref().is_some_and(Session::armed);
+        let clips = self
+            .session
+            .as_ref()
+            .map(|s| s.clips.view())
+            .unwrap_or_default();
         let mut action = None;
         let wide = b.width() >= 740.;
         let top = b.top() + (b.height() - if wide { 572. } else { 742. }).max(0.) / 2.;
@@ -324,10 +329,21 @@ impl ClipSync {
         let (notice, err) = if let Some((msg, e)) = &self.message {
             (msg.as_str(), *e)
         } else if !armed {
-            ("Paused. You won’t send or receive clip requests.", false)
+            ("Paused. Save requests and clip sharing are off.", false)
+        } else if clips.sending {
+            ("Sending your clip to the lobby…", false)
+        } else if clips.queued > 0 {
+            (
+                "Review your clip in Clips before sending it to the lobby.",
+                false,
+            )
+        } else if !clips.message.is_empty() {
+            (clips.message.as_str(), false)
+        } else if clips.automatic {
+            ("Automatic sharing is on for these players.", false)
         } else {
             (
-                "Anyone in the lobby can request a clip. Keep the invite private.",
+                "Open Clips to share a recording or choose your recorder folder.",
                 false,
             )
         };
@@ -358,19 +374,42 @@ impl ClipSync {
         );
         line(ui, b.left(), right, footer);
         let cy = footer + 20.;
+        let narrow = b.width() < 590.;
+        let clip_w = if narrow { 144. } else { 184. };
+        let pause_w = if narrow { 84. } else { 112. };
+        let pause_x = right - clip_w - pause_w - 12.;
+        let media_w = if narrow { 92. } else { 128. };
+        let title = if clips.queued > 0 {
+            format!("Clips ({})", clips.queued)
+        } else if clips.sending {
+            "Sending…".into()
+        } else if clips.automatic {
+            "Clips · Auto".into()
+        } else {
+            "Clips".into()
+        };
+        if button(
+            ui,
+            r(pause_x - 12. - media_w, cy, media_w, 44.),
+            &title,
+            if clips.queued > 0 { Primary } else { Normal },
+        ) {
+            self.go(Page::Clips);
+            return;
+        }
         let leave = style::action(
             ui,
-            r(b.left() - 9., cy, 140., 44.),
+            r(b.left() - 9., cy, if narrow { 122. } else { 140. }, 44.),
             if host { "End lobby" } else { "Leave lobby" },
             Text,
             Some(Glyph::Exit),
         );
         if style::action(
             ui,
-            r(right - 308., cy, 112., 44.),
+            r(pause_x, cy, pause_w, 44.),
             if armed { "Pause" } else { "Resume" },
             Normal,
-            Some(if armed { Glyph::Pause } else { Glyph::Play }),
+            (!narrow).then_some(if armed { Glyph::Pause } else { Glyph::Play }),
         ) {
             if let Some(s) = &self.session {
                 s.set_armed(!armed);
@@ -390,7 +429,7 @@ impl ClipSync {
         }
         if button(
             ui,
-            r(right - 184., cy, 184., 44.),
+            r(right - clip_w, cy, clip_w, 44.),
             "Clip for everyone",
             if armed { Primary } else { Disabled },
         ) {

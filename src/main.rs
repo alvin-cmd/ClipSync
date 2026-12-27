@@ -1,5 +1,6 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod clips;
 mod lobby;
 mod recorder;
 mod session;

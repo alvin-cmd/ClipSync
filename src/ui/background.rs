@@ -48,7 +48,7 @@ impl Startup {
     }
 }
 
-fn background<T: Send + 'static>(
+pub(super) fn background<T: Send + 'static>(
     ctx: &Context,
     task: impl FnOnce() -> T + Send + 'static,
 ) -> mpsc::Receiver<T> {

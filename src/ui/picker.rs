@@ -235,7 +235,7 @@ impl ClipSync {
                 ui,
                 x + 25.,
                 mid,
-                "Clips stay on your PC",
+                "Clips stay local until you share them",
                 font(13.),
                 SECONDARY,
             );

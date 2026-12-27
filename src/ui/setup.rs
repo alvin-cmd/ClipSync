@@ -429,7 +429,7 @@ impl ClipSync {
             ui,
             x + 32.,
             fy + 25.,
-            "Only join people you trust. Any player can request a clip.",
+            "Any player can request a clip. You control what you share.",
             font(13.),
             SECONDARY,
         );
@@ -437,7 +437,7 @@ impl ClipSync {
             ui,
             x + 32.,
             fy + 46.,
-            "Invites use public discovery and relays. Clips stay local.",
+            "Direct connections may reveal your IP. Only join people you trust.",
             font(13.),
             QUIET,
         );

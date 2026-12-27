@@ -758,16 +758,19 @@ dependencies = [
  "eframe",
  "futures-util",
  "image",
+ "iroh",
  "obws",
  "raw-window-handle",
  "resvg",
  "serde",
  "serde_json",
  "shortroom",
+ "tempfile",
  "tokio",
  "tokio-websockets",
  "tray-icon",
  "url",
+ "windows 0.62.2",
  "windows-sys 0.61.2",
  "winresource",
 ]
@@ -4667,8 +4670,6 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 [[package]]
 name = "shortroom"
 version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b174044479607c6e1ad49a7eda7c8287180500e8013b22de707c4e519f69f9f4"
 dependencies = [
  "bytes",
  "iroh",

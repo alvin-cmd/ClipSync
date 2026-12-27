@@ -1,3 +1,4 @@
+use crate::clips::Clips;
 use crate::lobby::{Action, COOLDOWN, Event, Lobby, Welcome, nickname};
 use crate::recorder::{Settings, Target};
 use crate::shortcut::Binding;
@@ -131,6 +132,7 @@ impl Drop for Opening {
 }
 
 pub struct Session {
+    pub clips: Clips,
     tx: mpsc::SyncSender<Command>,
     updates: Arc<Mutex<VecDeque<Update>>>,
     state: Arc<State>,
@@ -147,7 +149,9 @@ impl Session {
             ctx: ctx.clone(),
         };
         let state = Arc::new(State::default());
+        let clips = Clips::new(ctx);
         let this = Self {
+            clips: clips.clone(),
             tx: tx.clone(),
             updates: feed.updates.clone(),
             state: state.clone(),
@@ -166,6 +170,8 @@ impl Session {
                     return Ok(());
                 }
                 let lobby = Arc::new(lobby);
+                clips.start(Arc::downgrade(&lobby))?;
+                clips.roster(&welcome.members);
                 let enabled = state.clone();
                 let _binding = if cfg!(test) {
                     None
@@ -178,7 +184,7 @@ impl Session {
                 };
                 let dispatch = Dispatch {
                     state: state.clone(),
-                    recorder: start_output(target, state.clone(), feed.clone())?,
+                    recorder: start_output(target, state.clone(), feed.clone(), clips.clone())?,
                     feed: feed.clone(),
                 };
 
@@ -214,12 +220,16 @@ impl Session {
                 feed.post(Update::Joined(welcome));
                 while state.live() {
                     if let Some(event) = lobby.next_event(|| state.live())? {
+                        if let Event::Members(members) = &event {
+                            clips.roster(members);
+                        }
                         dispatch.event(event);
                     }
                 }
                 Ok(())
             };
             let result = run();
+            clips.close();
             state.closed.store(true, Ordering::Release);
             if let Err(e) = result {
                 feed.post(Update::Closed(e.to_string()));
@@ -249,12 +259,14 @@ impl Session {
     }
     pub fn set_armed(&self, enabled: bool) {
         self.state.set_armed(enabled);
+        self.clips.pause(!enabled);
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
         self.state.closed.store(true, Ordering::Release);
+        self.clips.close();
     }
 }
 
@@ -294,7 +306,7 @@ struct Output {
     busy: Arc<AtomicBool>,
 }
 
-fn start_output(target: Target, state: Arc<State>, feed: Feed) -> Result<Output> {
+fn start_output(target: Target, state: Arc<State>, feed: Feed, clips: Clips) -> Result<Output> {
     let (tx, jobs) = mpsc::sync_channel(1);
     let output = Output {
         tx,
@@ -307,7 +319,11 @@ fn start_output(target: Target, state: Arc<State>, feed: Feed) -> Result<Output>
             for epoch in jobs {
                 let active = || state.ticket() == Some(epoch);
                 if active() {
+                    let capture = clips.capture();
                     let result = target.trigger_while(active);
+                    if let Some(capture) = capture {
+                        clips.after_save(capture, active() && result.is_ok());
+                    }
                     if active() {
                         feed.post(match result {
                             Ok(text) => Update::Message(text),

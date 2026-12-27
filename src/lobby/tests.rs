@@ -85,7 +85,7 @@ pub(super) fn local_discovery(
     (&*STORE, addrs.clone())
 }
 
-pub(super) fn local_node() -> Node {
+pub(crate) fn local_node() -> Node {
     Node::start(NodeOptions {
         relay: Relay::Disabled,
         ..Default::default()
@@ -344,4 +344,20 @@ fn invalid_guest_commands_cannot_trigger_recording() -> Result<()> {
         Some(Event::Save(HOST_SLOT))
     ));
     Ok(())
+}
+pub(crate) fn clip_rooms() -> Result<[Lobby; 3]> {
+    let node = local_node();
+    let host = open_host(&node)?;
+    let opts = JoinOptions {
+        addrs: node.direct_addrs(),
+        timeout: Duration::from_secs(5),
+    };
+    let join = |name| local_node().join(&host.code(), &Hello::new(compat(), name), &opts);
+    let b = join("Ben")?;
+    let c = join("Chi")?;
+    Ok([
+        offline(Link::Host(host)),
+        offline(Link::Guest(b)),
+        offline(Link::Guest(c)),
+    ])
 }

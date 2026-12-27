@@ -159,6 +159,7 @@ fn all_pages_survive_resize_and_dpi_changes() {
             Page::Home,
             Page::Connecting,
             Page::Room,
+            Page::Clips,
         ] {
             view.app.page = page;
             let mut raw = RawInput {
@@ -212,6 +213,10 @@ fn create_join_pause_leave_and_rejoin_via_full_invite() {
     guest.press(Key::Enter);
     guest.wait_for(|a| a.page == Page::Room);
     host.wait_for(|a| a.room.as_ref().is_some_and(|r| r.members.len() == 2));
+    guest.click(600., 595.);
+    assert_eq!(guest.app.page, Page::Clips);
+    guest.press(Key::Escape);
+    assert_eq!(guest.app.page, Page::Room);
     guest.click(730., 595.);
     assert!(!guest.app.session.as_ref().unwrap().armed());
     guest.click(105., 595.);

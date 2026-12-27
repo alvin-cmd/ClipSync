@@ -1,4 +1,4 @@
-//! Small, host-ordered control messages. Recordings never enter the room.
+//! Host-ordered control messages. File transfers use separate streams.
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -16,7 +16,7 @@ pub(crate) const COOLDOWN: Duration = Duration::from_secs(3);
 const CLOSE_WAIT: Duration = Duration::from_millis(100);
 
 fn compat() -> Compat {
-    Compat::new("clipsync/1").with_field("signal", "1")
+    Compat::new("clipsync/2").with_field("signal", "1")
 }
 
 pub fn valid_invite(text: &str) -> bool {
@@ -207,14 +207,21 @@ impl Lobby {
         Ok((lobby, welcome))
     }
 
-    fn members(&self) -> Vec<Member> {
+    pub(crate) fn members(&self) -> Vec<Member> {
         match &self.link {
             Link::Host(h) => h.members().into_iter().map(|m| m.member).collect(),
             Link::Guest(g) => g.roster(),
         }
     }
 
-    fn slot(&self) -> u8 {
+    pub(crate) fn connection(&self, slot: u8) -> Option<iroh::endpoint::Connection> {
+        match &self.link {
+            Link::Host(h) => h.guest_connection(slot),
+            Link::Guest(g) => (slot == HOST_SLOT).then(|| g.host_connection()),
+        }
+    }
+
+    pub(crate) fn slot(&self) -> u8 {
         match &self.link {
             Link::Host(_) => HOST_SLOT,
             Link::Guest(g) => g.slot(),
@@ -338,4 +345,4 @@ impl Drop for Lobby {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
