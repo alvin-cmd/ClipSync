@@ -138,14 +138,14 @@ impl ClipSync {
             });
             let hover = tween(ui, hit.id.with("hover"), hit.hovered());
             let on = tween(ui, hit.id.with("selected"), selected);
-            let pressed = if hit.is_pointer_button_down_on() {
-                1.
-            } else {
-                0.
-            };
+            let pressed = press_feedback(ui, &hit);
             let running = self.detected[i] == Status::Running;
             let live = tween(ui, hit.id.with("running"), running);
-            let surface = mix(mix(mix(PANEL, SURFACE, live), HOVER, hover), WARM, on);
+            let surface = mix(
+                mix(mix(PANEL, SURFACE, live), HOVER, hover),
+                ACCENT,
+                0.022 * on,
+            );
             let edge = mix(
                 mix(mix(EDGE, OUTLINE, live * 0.68), QUIET, hover * 0.55),
                 ACCENT,
@@ -166,10 +166,17 @@ impl ClipSync {
                 Stroke::new(stroke, edge),
                 egui::StrokeKind::Inside,
             );
+            light(
+                ui,
+                tile.shrink(3.),
+                pos2(tile.center().x, tile.top()),
+                vec2(tile_w * 0.78, tile_h * 0.95),
+                Color32::from_white_alpha(5),
+            );
             rim(
                 ui,
                 tile,
-                Color32::from_white_alpha(((17. + live * 11. + hover * 16.) * (1. - on)) as u8),
+                Color32::from_white_alpha(((14. + live * 7. + hover * 15.) * (1. - on)) as u8),
             );
             focus(ui, tile, hit.has_focus());
             let small = tile_w < 250.;
@@ -190,7 +197,7 @@ impl ClipSync {
                     brand[0],
                     brand[1],
                     brand[2],
-                    (live * 20. * (1. - on * 0.75)) as u8,
+                    (live * 8. * (1. - on * 0.75)) as u8,
                 ),
             );
             logo(ui, app, pos2(logo_x, cy), if small { 35. } else { 42. });
@@ -207,7 +214,7 @@ impl ClipSync {
             if on > 0. {
                 let p = pos2(tile.right() - 16., tile.top() + 16.);
                 ui.painter()
-                    .circle_filled(p, 7.5, ACCENT.gamma_multiply(on));
+                    .circle_filled(p, 6. + 1.5 * on, ACCENT.gamma_multiply(on));
                 icon(ui, Glyph::Check, p, 11.5, BASE.gamma_multiply(on));
             }
         }

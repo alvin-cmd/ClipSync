@@ -218,6 +218,15 @@ pub fn tween(ui: &Ui, id: Id, b: bool) -> f32 {
         .animate_bool_with_time(id, b, ui.style().animation_time);
     t * t * (3. - 2. * t)
 }
+/// Respond on the first frame of a press, then ease back on release.
+pub fn press_feedback(ui: &Ui, hit: &Response) -> f32 {
+    let down = hit.is_pointer_button_down_on();
+    if !motion(ui) {
+        return if down { 1. } else { 0. };
+    }
+    ui.ctx()
+        .animate_bool_with_time(hit.id.with("down"), down, if down { 0.001 } else { 0.1 })
+}
 pub fn motion(ui: &Ui) -> bool {
     ui.style().animation_time > 0.
         && ui.input(|i| i.focused && i.viewport().minimized != Some(true))
@@ -255,11 +264,7 @@ pub fn action(ui: &mut Ui, area: Rect, title: &str, kind: Kind, glyph: Option<Gl
     );
     hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, title));
     let hot = tween(ui, hit.id.with("hot"), enabled && hit.hovered());
-    let press = if hit.is_pointer_button_down_on() {
-        1.
-    } else {
-        0.
-    };
+    let press = press_feedback(ui, &hit);
     let primary = tween(ui, hit.id.with("on"), kind == Primary);
     let (fill, color, border) = match kind {
         Primary | Disabled => {
@@ -347,8 +352,15 @@ pub fn mini(ui: &mut Ui, area: Rect, tip: &str, g: Glyph) -> bool {
         .on_hover_cursor(CursorIcon::PointingHand);
     hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, tip));
     let t = tween(ui, hit.id, hit.hovered() || hit.has_focus());
-    ui.painter()
-        .rect_filled(rect(ui, area), 6, mix(Color32::TRANSPARENT, HOVER, t));
+    ui.painter().rect_filled(
+        rect(ui, area),
+        6,
+        mix(
+            mix(Color32::TRANSPARENT, HOVER, t),
+            OUTLINE,
+            press_feedback(ui, &hit) * 0.6,
+        ),
+    );
     icon(ui, g, area.center(), 17., mix(SECONDARY, FG, t));
     focus(ui, area, hit.has_focus());
     hit.clicked()

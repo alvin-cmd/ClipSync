@@ -71,14 +71,14 @@ impl Glyph {
             Unlock => include_str!("../../assets/icons/lock-keyhole-open.svg"),
             Remove => include_str!("../../assets/icons/user-minus.svg"),
             Exit => include_str!("../../assets/icons/log-out.svg"),
-            Tray => include_str!("../../assets/icons/arrow-down-to-line.svg"),
+            Tray => include_str!("../../assets/icons/minimize-to-tray.svg"),
         }
     }
 }
 
 fn vector(glyph: Glyph, width: u32) -> ColorImage {
     let stroke = match glyph {
-        Close | Max | Minus | Copy => "1.55",
+        Close | Max | Minus | Copy | Tray => "1.55",
         _ => "1.8",
     };
     let src = glyph
@@ -168,9 +168,9 @@ pub struct Timeline {
 impl Timeline {
     fn decode(high: bool) -> ColorImage {
         let data: &[u8] = if high {
-            include_bytes!("../../assets/timeline/hangar.png")
+            include_bytes!("../../assets/timeline/formation.png")
         } else {
-            include_bytes!("../../assets/timeline/hangar-compact.png")
+            include_bytes!("../../assets/timeline/formation-compact.png")
         };
         let pixels = image::load_from_memory(data)
             .expect("bundled replay atlas")
@@ -272,20 +272,30 @@ impl Timeline {
                     let a = edge * edge * (3. - 2. * edge);
                     let strength = (if row == 1 { 0.98 } else { 0.84 }) * a;
                     let u = (col as f32 + k) / 7. + uv_padding.x * (1. - k * 2.);
-                    for j in [0., 1.] {
+                    // Feather only the two outer edges. Internal film cuts stay crisp.
+                    let steps = if row == 1 { 1 } else { 10 };
+                    for n in 0..=steps {
+                        let j = n as f32 / steps as f32;
+                        let fade = match row {
+                            0 => (j * 2.45).min(1.),
+                            2 => ((1. - j) * 2.45).min(1.),
+                            _ => 1.,
+                        };
+                        let alpha = strength * fade * fade * (3. - 2. * fade);
                         let k = (h / w * 16. / 9.).min(1.);
                         let v =
                             (row as f32 + 0.5 + (j - 0.5) * k) / 3. + uv_padding.y * (1. - j * 2.);
                         mesh.vertices.push(epaint::Vertex {
                             pos: pos2(x, y + h * j),
                             uv: pos2(u, v),
-                            color: Color32::WHITE.gamma_multiply(strength),
+                            color: Color32::WHITE.gamma_multiply(alpha),
                         });
-                    }
-                    if i > 0 {
-                        let s = start + 2 * i;
-                        mesh.add_triangle(s - 2, s - 1, s);
-                        mesh.add_triangle(s, s - 1, s + 1);
+                        if i > 0 && n > 0 {
+                            let stride = steps + 1;
+                            let s = start + stride * i + n;
+                            mesh.add_triangle(s - stride - 1, s - stride, s - 1);
+                            mesh.add_triangle(s - 1, s - stride, s);
+                        }
                     }
                 }
             }

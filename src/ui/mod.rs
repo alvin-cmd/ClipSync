@@ -123,7 +123,7 @@ impl ClipSync {
         if mini(
             ui,
             r(end - side * 4. - 3., y - 17., 36., 34.),
-            "Hide in system tray",
+            "Minimize to system tray",
             Glyph::Tray,
         ) && let Some(tray) = &self.tray
         {

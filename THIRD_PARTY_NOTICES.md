@@ -13,8 +13,10 @@ The ClipSync mark is defined in [mark.svg](assets/mark.svg).
 
 ## Replay preview
 
-[Hangar](assets/timeline/hangar.png) contains gameplay captures from the [Godot Third Person Shooter demo](https://github.com/godotengine/tps-demo/tree/a82f15448e9b015440d3bbdf5e10801b260c4e9f). Original art © 2018 Juan Linietsky and Fernando Miguel Calabró, licensed under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). See the [original credits](https://github.com/godotengine/tps-demo/blob/a82f15448e9b015440d3bbdf5e10801b260c4e9f/LICENSE.md) for material sources.
+[Formation](assets/timeline/formation.png) and its [compact version](assets/timeline/formation-compact.png) contain stills from an original flight sequence staged in Godot. Three cameras follow the same formation at seven points in time. The app renders the edge fades and playhead.
 
-ClipSync staged a local encounter, changed the lighting and cameras, and combined seven frames from each of three viewpoints into a single texture. A [smaller version](assets/timeline/hangar-compact.png) ships for displays at 100–125% scale. The application draws fades and a moving playhead over it. Only the still frames ship in the app.
+- The aircraft uses the [FlightGear F-16 model and textures](https://github.com/NikolaiVChr/f16/tree/01fbeda944e8630af447296100650b1bec729a9d/Models) © 2023 Erik Hofman and [contributors](https://github.com/NikolaiVChr/f16/blob/01fbeda944e8630af447296100650b1bec729a9d/authors.txt), [GPL 2.0 or later](https://github.com/NikolaiVChr/f16/blob/01fbeda944e8630af447296100650b1bec729a9d/copyright.txt). The scene uses the airframe and engine nozzle with custom lighting and materials.
+- [Qwantani Sunset](https://polyhaven.com/a/qwantani_sunset) by Greg Zaal and Jarod Guest, Poly Haven, CC0.
+- Elevation data from the U.S. Geological Survey 3D Elevation Program via [Mapzen terrain tiles](https://github.com/tilezen/joerd/blob/master/docs/attribution.md), with custom shading and vertical exaggeration.
 
 The dependency versions for this build are listed in [Cargo.lock](Cargo.lock). Run `cargo tree --locked --edges normal --format '{p} {l}'` on Windows for their declared licenses.

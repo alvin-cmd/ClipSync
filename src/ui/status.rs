@@ -10,7 +10,7 @@ impl Indicator {
     fn new(app: Recorder, process: Status, replay: Option<bool>) -> Self {
         let (label, dot, help) = match (app, process, replay) {
             (Recorder::Other, _, _) => (
-                "Custom hotkey",
+                "Other recorders",
                 QUIET,
                 "Use Test clip in setup to check your recorder.",
             ),
