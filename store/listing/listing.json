@@ -1,0 +1,63 @@
+{
+  "status": "draft",
+  "language": "en-US",
+  "productName": "ClipSync - Shared Replays",
+  "productId": "9NFSRK82LLMS",
+  "preferredPublisherDisplayName": "ClipSync",
+  "category": "Photo + video",
+  "pricing": "Free",
+  "audience": "Public",
+  "discoverability": "Available and discoverable in the Store",
+  "markets": "All eligible markets",
+  "deviceFamily": "Desktop",
+  "architecture": "x64",
+  "minimumWindows": "Windows 10 version 2004 (build 19041)",
+  "website": "https://github.com/alvin-cmd/ClipSync",
+  "supportContact": "clipsync.support@gmail.com",
+  "privacyPolicyUrl": "https://github.com/alvin-cmd/ClipSync/blob/main/PRIVACY.md",
+  "accessesPersonalInformation": true,
+  "shortDescription": "Request replays together, review each clip, and share with your private lobby. Requires a separate replay recorder and an internet connection for online lobbies.",
+  "descriptionFile": "description.txt",
+  "certificationNotesFile": "certification-notes.txt",
+  "features": [
+    "Request a replay across a private lobby with one configurable hotkey.",
+    "Connect up to eight Windows players using a private invite.",
+    "Preview clips and choose when to send them to the lobby.",
+    "Use OBS Replay Buffer for optional, consent-based automatic sharing.",
+    "Pause sharing and manage players from the lobby."
+  ],
+  "keywords": [
+    "replay sharing",
+    "game clips",
+    "clip hotkey",
+    "recording companion",
+    "game replay",
+    "clip transfer"
+  ],
+  "minimumRequirements": [
+    "Windows 10 version 2004 or later, x64",
+    "A separate supported replay recorder for saving game clips",
+    "Internet access for online lobbies"
+  ],
+  "screenshots": [
+    {
+      "file": "images/01-lobby.png",
+      "caption": "A lobby shows connected players and their recorders."
+    },
+    {
+      "file": "images/02-sharing.png",
+      "caption": "Review a clip and its recipients before sending to the lobby."
+    },
+    {
+      "file": "images/03-recorder.png",
+      "caption": "Choose the recorder ClipSync works with."
+    },
+    {
+      "file": "images/04-home.png",
+      "caption": "Create a lobby or join with a private invite."
+    }
+  ],
+  "appTile": "images/app-tile-300.png",
+  "optionalHero": "images/hero-1920x1080.png",
+  "notes": "Copy these fields into Partner Center. This file is a project reference and is not the Partner Center CSV import format."
+}

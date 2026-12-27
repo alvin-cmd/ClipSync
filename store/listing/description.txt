@@ -1,0 +1,11 @@
+ClipSync requires a separate replay recorder on each PC to save game clips. Enable replay in your recorder first. ClipSync supports configurable shortcuts for ShadowPlay, Discord Clips, Medal, SteelSeries GG and other recorders, and connects to OBS Studio's Replay Buffer through its local WebSocket server. Internet access is required for online lobbies.
+
+Bring your group into a private lobby and request a replay on every connected player's PC with one hotkey. Each player keeps their own recording and chooses what to share.
+
+Create or join a lobby with a private invite. Up to eight players can connect, each using their own recorder. Pause local requests and transfers when you need to. Hosts can remove a guest and lock the lobby.
+
+Review a finished clip before sending it to the other players. Received clips stay in your local inbox and never open automatically. Optional automatic sharing requires OBS, a dedicated clips folder and explicit approval of the current recipients. Changes to the lobby revoke that approval.
+
+ClipSync uses peer connections and public discovery and relay services. People in your lobby can request a local save. Direct connections may reveal your public IP address. Only join people you trust and share recordings you have permission to share.
+
+ClipSync is open source under the MIT license. It is an independent companion app and is not affiliated with the makers of the supported recorders.

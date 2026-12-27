@@ -82,22 +82,39 @@ gh attestation verify .\ClipSync-Windows-x64.zip `
 
 You can run the same checks on `ClipSync.exe` after extraction. If a check fails, stop and compare your download with the [release files](https://github.com/alvin-cmd/ClipSync/releases/tag/v0.1.0-alpha.5) before opening the app.
 
-## Code signing policy
 
-[@alvin-cmd](https://github.com/alvin-cmd) maintains the code, reviews contributions and approves releases. The [Windows build](../.github/workflows/windows.yml) compiles the locked dependencies and runs local tests on GitHub Actions. It attaches signed build records to the ZIP and executable.
+## Verify the Store executable
 
-This alpha has no Authenticode signature. Windows may show **Unknown publisher**. ClipSync is seeking free code signing from [SignPath.io](https://signpath.io/) with a certificate from the [SignPath Foundation](https://signpath.org/). SignPath has not signed this release.
+The Store product is **ClipSync - Shared Replays**. Microsoft assigns the package identity and signs the distributed package. A GitHub attestation binds the unsigned executable to a particular workflow, source commit and ref. A separate clean build checks whether that source produces the same bytes. This procedure is ready for a Store installation. No Store-delivered executable has been verified yet.
 
-Read the [privacy policy](README.md#privacy) before joining a lobby. For testing limits, see the [remaining release checks](engineering-audit.md#release-checks-still-required).
+1. Find the full 40-character commit and source ref on the public [Windows workflow run](https://github.com/alvin-cmd/ClipSync/actions/workflows/windows.yml) for your version. Cross-check the maintainer's release notes and inspect the source and build scripts at that commit. Do not take the commit solely from an unverified download.
+2. Save `build.json` and `SHA256SUMS.txt` from that run or matching release in a separate directory. If present, the portable ZIP and original pre-Store MSIX are also checked. Use a trusted Windows x64 PC, PowerShell 7.4+, Git and a current authenticated GitHub CLI. A fresh checkout avoids stale compiler outputs or local build overrides.
+3. Replace the sample path and commit below. Use the actual source ref, e.g. `refs/tags/v0.1.0-alpha.6` only if that tag was built. Leave the installed files in place. Never take ownership of WindowsApps or disable signature checks.
+
+```powershell
+$commit = '<full public commit>'
+$ref = 'refs/heads/main'
+$proof = 'C:\Downloads\ClipSync-evidence'
+git clone https://github.com/alvin-cmd/ClipSync.git ClipSync-verify
+Set-Location ClipSync-verify
+git checkout --detach $commit
+./scripts/Verify-ClipSync.ps1 -Commit $commit -SourceRef $ref -Evidence $proof -Installed
+```
+
+For the matching new portable release or a pre-publication rehearsal, replace `-Installed` with `-Executable "$proof\ClipSync.exe"` after extracting the executable. Use the recorded ref, including `refs/heads/release/microsoft-store` for a preparation build. The older alpha.5 uses the separate procedure above.
+
+The [verifier](../scripts/Verify-ClipSync.ps1) checks the attestations on the checksum list and build record against this repository, workflow, full commit and ref, then checks the locked dependency digest. Installed mode requires the assigned package name, publisher, family, x64, healthy Store signature kind and exact three-part version. Microsoft reserves the fourth component. The manifest must launch the expected executable. It hashes that file, checks its own GitHub attestation and compares it to a new locked release build. A copied, modified or re-signed executable with different bytes fails. An inaccessible installation, missing evidence or unavailable GitHub API also stops verification.
+
+The comparison covers every byte of ClipSync.exe. It does not certify the operating system, compiler, services, other package resources or the entire re-signed Store container. Keep the two MSIX hashes separate. No signature bytes or PE fields are stripped during verification. The [build scripts](../.github/build.ps1) pin Rust, WinLibs and SDK tooling, fix the build epoch, remove the PE timestamp, remap paths, and use stable portable archive order and timestamps. The [workflow](../.github/workflows/windows.yml) compares two isolated builds before attesting. See the [Store audit](store-audit.md), [GitHub attestation documentation](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations) and [Microsoft version rules](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/package-version-numbering).
 
 ## Development
 
 ### Build from source
 
-On Windows x64, install Rust 1.94 or newer, Visual C++ Build Tools and the Windows SDK. Run these commands in PowerShell from the repository root.
+On Windows x64 with PowerShell 7.4 or newer and Git, use the [pinned build tools](../.github/toolchain.ps1). Run these commands in PowerShell from the repository root.
 
 ```powershell
-cargo build --release --locked
+./.github/build.ps1 -ExeOnly
 .\target\release\clipsync.exe
 ```
 
@@ -108,7 +125,8 @@ For the portable ZIP, follow the [Windows installation instructions](../README.m
 From the same directory, run the following commands in PowerShell.
 
 ```powershell
-cargo fmt --check
+. ./.github/toolchain.ps1
+cargo fmt --all -- --check
 cargo clippy --locked --all-targets `
   -- -D warnings
 cargo test --release --locked

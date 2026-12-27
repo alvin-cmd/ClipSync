@@ -1,5 +1,5 @@
 //! Windows owns the banner, notification center and do-not-disturb policy.
-//! This feature only registers ClipSync's own per-user notification identity.
+//! MSIX already provides an identity. Only portable builds register one.
 use anyhow::{Context, Result};
 use eframe::egui;
 use std::{
@@ -57,11 +57,8 @@ impl Tip {
                             continue;
                         }
                     }
-                    if let Some(dir) = std::env::var_os("LOCALAPPDATA")
-                        .map(PathBuf::from)
-                        .filter(|p| p.is_absolute())
-                    {
-                        active = Banner::show(&dir.join("ClipSync"), restore.clone(), ctx.clone())
+                    if let Ok(dir) = crate::profile::directory() {
+                        active = Banner::show(&dir, restore.clone(), ctx.clone())
                             .ok()
                             .flatten();
                     }
@@ -154,14 +151,22 @@ fn artwork(dir: &Path) -> Result<(PathBuf, PathBuf)> {
     Ok((icon, guide))
 }
 
-fn uri(path: &Path) -> Result<String> {
+fn uri(path: &Path, packaged: bool) -> Result<String> {
+    if packaged {
+        let file = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .context("Tray art name")?;
+        anyhow::ensure!(matches!(file, "mark.png" | "tray-guide-v1.png"));
+        return Ok(format!("ms-appdata:///local/ClipSync/{file}"));
+    }
     let url = url::Url::from_file_path(path)
         .ok()
         .context("Tray art path")?;
     Ok(url.as_str().replace('&', "&amp;"))
 }
 
-fn xml(icon: &Path, guide: &Path) -> Result<String> {
+fn xml(icon: &Path, guide: &Path, packaged: bool) -> Result<String> {
     Ok(format!(
         r#"<toast launch="open">
  <visual><binding template="ToastGeneric">
@@ -176,8 +181,8 @@ fn xml(icon: &Path, guide: &Path) -> Result<String> {
   <action content="Don’t show again" arguments="mute"/>
  </actions>
 </toast>"#,
-        uri(icon)?,
-        uri(guide)?
+        uri(icon, packaged)?,
+        uri(guide, packaged)?
     ))
 }
 
@@ -208,22 +213,27 @@ impl Banner {
             return Ok(None);
         }
         let (icon, guide) = artwork(dir)?;
-        let key = windows_registry::CURRENT_USER
-            .create(format!(r"Software\Classes\AppUserModelId\{APP_ID}"))?;
-        for (name, value) in [
-            ("DisplayName", "ClipSync"),
-            ("IconUri", icon.to_str().context("Icon path")?),
-        ] {
-            if key.get_string(name).as_deref().ok() != Some(value) {
-                key.set_string(name, value)?;
+        let packaged = crate::profile::packaged()?;
+        let sender = if packaged {
+            ToastNotificationManager::CreateToastNotifier()?
+        } else {
+            let key = windows_registry::CURRENT_USER
+                .create(format!(r"Software\Classes\AppUserModelId\{APP_ID}"))?;
+            for (name, value) in [
+                ("DisplayName", "ClipSync"),
+                ("IconUri", icon.to_str().context("Icon path")?),
+            ] {
+                if key.get_string(name).as_deref().ok() != Some(value) {
+                    key.set_string(name, value)?;
+                }
             }
-        }
-        let sender = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))?;
+            ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))?
+        };
         if sender.Setting()? != NotificationSetting::Enabled {
             return Ok(None);
         }
         let doc = XmlDocument::new()?;
-        doc.LoadXml(&HSTRING::from(xml(&icon, &guide)?))?;
+        doc.LoadXml(&HSTRING::from(xml(&icon, &guide, packaged)?))?;
         let toast = ToastNotification::CreateToastNotification(&doc)?;
         toast.SetTag(&HSTRING::from("tray-tip"))?;
         toast.SetNotificationMirroring(NotificationMirroring::Disabled)?;
@@ -253,7 +263,11 @@ mod tests {
     fn tray_buttons_and_guide_are_local_to_the_profile() -> Result<()> {
         let dir = tempfile::Builder::new().prefix("clips & test ").tempdir()?;
         let (icon, guide) = artwork(dir.path())?;
-        let text = xml(&icon, &guide)?;
+        let text = xml(&icon, &guide, false)?;
+        let msix = xml(&icon, &guide, true)?;
+        assert!(msix.contains("ms-appdata:///local/ClipSync/mark.png"));
+        assert!(msix.contains("ms-appdata:///local/ClipSync/tray-guide-v1.png"));
+        assert!(!msix.contains("file:"));
         assert!(text.contains("&amp;"));
         assert_eq!(image::image_dimensions(guide)?, (984, 312));
         assert!(activate("open", dir.path()));

@@ -2,6 +2,7 @@
 
 mod clips;
 mod lobby;
+mod profile;
 mod recorder;
 mod session;
 mod shortcut;
@@ -77,6 +78,7 @@ fn main() {
 fn run() -> anyhow::Result<()> {
     use eframe::egui;
     let _instance = Instance::acquire(&std::env::var_os("LOCALAPPDATA").unwrap_or_default())?;
+    profile::directory()?;
     // Both local reads can finish while Windows creates the GL context.
     let startup = ui::Startup::begin();
     let pixels = image::load_from_memory(include_bytes!("../assets/clipsync.ico"))?.into_rgba8();

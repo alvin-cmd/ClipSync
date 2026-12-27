@@ -1,0 +1,9 @@
+ClipSync is a Windows desktop companion for existing replay recorders. No ClipSync account or login is required.
+
+1. Launch ClipSync from Start. Choose a recorder and enter a nickname. Configure the recorder's save shortcut or OBS WebSocket settings. A recorder is needed to verify actual video capture. The app can be inspected without one.
+2. On two Windows PCs, run ClipSync and create a lobby on one. Review the privacy disclosure and consent on both PCs. Copy the full invite privately and join from the second PC. Public discovery and relay access require an internet connection.
+3. Enable Replay Buffer in OBS or instant replay in the selected recorder. Use the group shortcut (default F9). Review a finished video in Clips and select Send to all. Check the recipient's Inbox. Automatic sharing requires OBS, a dedicated local folder and approval of the current recipients.
+4. Test Pause, Lock lobby, Leave lobby, End lobby and the tray menu. ClipSync uses a global hotkey for requests and can send a configured recorder shortcut to the foreground app. Pause before switching to sensitive windows.
+5. The package uses runFullTrust for desktop graphics, tray integration, global hotkeys and communication with the user's separately installed recorder. No elevation is required. Files are stored in the package's LocalState folder. Received clips never open automatically.
+
+User content is shared privately between participants. The host can remove a guest and lock the lobby. The in-app Privacy & help area provides content guidelines and a support reporting route. Support: clipsync.support@gmail.com.

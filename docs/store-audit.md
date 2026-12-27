@@ -1,0 +1,18 @@
+# Store release audit
+
+**Candidate** ClipSync 0.1.0-alpha.6, MSIX 1.0.0.0, x64. The product is in draft. A Store-delivered binary has not been tested or published.
+
+## Evidence and scope
+
+- The Windows executable compiled with isolated Rust 1.101.0 GNU and WinLibs GCC 16.2.0 toolchains in two different checkout paths. The two builds matched SHA-256 `6a2835ab7befa77995756274fac7a0731e13865702eecb34742a5c330bb77d46`. The [verification guide](verification.md#verify-the-store-executable) describes independent checks. Verify the signed record for the exact release instead of treating this audit as a trust anchor.
+- Local Windows checks passed formatting, strict release Clippy, 102 unit tests, one availability integration test, the native screenshot capture, Store copy and PNG checks, and listing activation fixtures. The offline integrity suite rejected a single-byte executable edit, incorrect package identity, version, architecture, development status, signature kind and malformed checksum lists.
+- Microsoft MakePri indexed the application artwork. MakeAppx packed and unpacked the development package. The build compares both archive payloads with the tested EXE, checks installed UI metadata, PC scope, runFullTrust, asInvoker, HIGH_ENTROPY_VA, ASLR, DEP, dependency notices and packaged icons. An extra GCC default manifest was removed from the isolated toolchain. Windows blocked unsigned loose registration locally with 0x80073CFF. No local security setting or trust store was changed.
+- Store data uses the physical LocalState folder so the inbox is visible to Explorer and separate from the portable profile. Package notifications use package identity and local artwork. Only the portable build creates a per-user notification registration. A per-lobby consent screen describes peer and network data, remote recorder requests and file sharing. Help includes an offline policy and reporting controls.
+- OSV-Scanner 2.8.1 scanned the lockfile. The [previous audit](engineering-audit.md) lists five upstream maintenance notices. Only chrono and ttf-parser are on the Windows runtime graph. A newer [zbus advisory](https://rustsec.org/advisories/RUSTSEC-2026-0724.html) applies to a non-Windows dependency. Confirm the graph with `cargo tree --locked --target x86_64-pc-windows-gnu --edges normal`. Reassess upstream migrations before shipping.
+
+## Before final submission
+
+1. Require successful CI, independent verification, matching assigned identity, Partner Center ingestion and a Windows App Certification Kit report. Review the public listing, contact fields and policy without using personal account data. Never assume that the public publisher name controls all mandatory legal disclosures.
+2. On clean client Windows 10 build 19041 and Windows 11 profiles, test fresh install, launch, duplicate launch, DPI/resizing, tray restore and exit, toast actions, update, uninstall and reinstall. Preserve data through upgrade and back up received clips before removing the package. Check non-ASCII paths, restricted folders and disk limits.
+3. Exercise the [real recorder matrix](verification.md#checks-that-need-a-real-game), local authenticated OBS, conflicts, elevated games, sleep/resume and network changes with trusted participants. Verify manual review, explicit consent before automatic sharing, recipient changes, cancellation and received files. A loopback test cannot confirm game or overlay behavior.
+4. Only after publication, check the installed Store executable against the exact release evidence and rebuild. Record actual results before changing the pending download link. Follow the [release checklist](../.github/RELEASING.md).

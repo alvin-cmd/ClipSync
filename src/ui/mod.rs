@@ -4,6 +4,7 @@ mod code;
 mod fonts;
 mod picker;
 mod preferences;
+mod privacy;
 mod room;
 mod setup;
 mod sharing;
@@ -72,6 +73,13 @@ pub struct ClipSync {
     removing: Option<u8>,
     roster: room::Roster,
     feedback: Option<Instant>,
+    consent: Option<Option<String>>,
+    policy_open: bool,
+    policy_conduct: bool,
+    policy_paused: bool,
+    policy_error: bool,
+    #[cfg(test)]
+    consent_button: Option<Rect>,
 }
 impl ClipSync {
     pub fn new(
@@ -131,6 +139,13 @@ impl ClipSync {
             removing: None,
             roster: Default::default(),
             feedback: None,
+            consent: None,
+            policy_open: false,
+            policy_conduct: false,
+            policy_paused: false,
+            policy_error: false,
+            #[cfg(test)]
+            consent_button: None,
         }
     }
 
@@ -180,6 +195,7 @@ impl ClipSync {
         ui.painter().rect_filled(area, 0, BASE);
         icon(ui, Glyph::Mark, pos2(31., y), 27., Color32::WHITE);
         label(ui, 52., y, "ClipSync", strong(18.), FG);
+        self.privacy_button(ui, y);
         let side = window::BUTTON;
         self.settings_button(ui, area);
         let nc = window::caption(ui.ctx());
@@ -316,6 +332,17 @@ impl ClipSync {
     }
 
     fn connect(&mut self, ctx: &Context, invite: Option<String>) {
+        // Opening a lobby discloses information to discovery services and peers.
+        // Keep the entire request local until the user expressly agrees.
+        if let Err(error) = crate::lobby::nickname(&self.settings.player) {
+            self.error(error);
+            return;
+        }
+        self.consent = Some(invite);
+        ctx.request_repaint();
+    }
+
+    fn begin_connect(&mut self, ctx: &Context, invite: Option<String>) {
         let begin = || -> Result<Session> {
             ensure!(
                 !self.settings.player.trim().is_empty(),
@@ -513,6 +540,15 @@ impl ClipSync {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(BASE))
             .show(ctx, |ui| {
+                // Custom controls also read raw keyboard events. Keep those
+                // events for the modal so shortcuts cannot activate the page
+                // underneath it.
+                let blocked =
+                    self.policy_open || self.consent.is_some() || self.preferences.discard;
+                let events = blocked.then(|| ctx.input_mut(|i| std::mem::take(&mut i.events)));
+                if blocked {
+                    ui.disable();
+                }
                 let area = ui.max_rect();
                 let top = r(0., 0., area.width(), window::BAR);
                 self.header(ui, top);
@@ -600,14 +636,25 @@ impl ClipSync {
                             ui.scroll_to_rect(hit.rect.expand(8.), None);
                         }
                     });
-                if modal {
+                if let Some(events) = events {
+                    ctx.input_mut(|i| i.events = events);
+                }
+                if modal && !self.policy_open {
                     self.discard_prompt(ctx);
+                }
+                if self.policy_open {
+                    self.policy_prompt(ctx);
+                } else if self.consent.is_some() {
+                    self.consent_prompt(ctx);
                 }
                 if let Some(session) = &self.session {
                     session.capture_shortcut(
-                        self.previous.is_some()
-                            && self.preferences.capturing
-                            && ctx.input(|i| i.focused),
+                        self.policy_open
+                            || self.consent.is_some()
+                            || self.preferences.discard
+                            || (self.previous.is_some()
+                                && self.preferences.capturing
+                                && ctx.input(|i| i.focused)),
                     );
                 }
                 if page != self.page {
@@ -621,7 +668,11 @@ impl eframe::App for ClipSync {
         if ctx.input(|i| i.viewport().minimized == Some(true)) {
             self.events();
             if let Some(session) = &self.session {
-                session.capture_shortcut(false);
+                // A modal remains active when Windows minimizes the window.
+                // Do not re-enable the global shortcut until it is dismissed.
+                session.capture_shortcut(
+                    self.policy_open || self.consent.is_some() || self.preferences.discard,
+                );
             }
             self.test_clip(ctx);
             self.background(ctx);

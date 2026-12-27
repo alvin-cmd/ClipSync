@@ -1,30 +1,18 @@
-# Windows release builds
+# Release ClipSync for Windows x64
 
-Run [Build Windows alpha](https://github.com/alvin-cmd/ClipSync/actions/workflows/windows.yml) from `main`. Leave signing selected for release builds. Deselect it only to build an unsigned test package. The workflow never switches to an unsigned package after a failed signing request.
+The Store title is **ClipSync - Shared Replays**, product `9NFSRK82LLMS`. The public publisher is **ClipSync** and the only public support contact is clipsync.support@gmail.com. Review the [Partner Center identity](../store/identity.json) before building. Keep credentials, account contacts and signing keys out of Git and Actions.
 
-## Configure SignPath once
+## Build and review
 
-After [project approval](https://signpath.org/terms), connect the repository using [SignPath’s GitHub integration](https://docs.signpath.io/trusted-build-systems/github). Restrict the release policy to this repository, `main` and the Windows workflow. Require manual approval. Use the following default artifact configuration.
+1. Review the public commit, license inventory, [privacy policy](../PRIVACY.md), [listing](../store/listing/README.md) and [release audit](../docs/store-audit.md). Make sure the public privacy URL works without a login. Update the Cargo version and lockfile, then increment the first three MSIX fields for a new upload. Keep the revision zero. [Microsoft version rules](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/package-version-numbering)
+2. Use a clean checkout on Windows x64 with PowerShell 7.4+, Git and internet access. Run `./.github/build.ps1 -Test -Store`. The bootstrap uses a repository-local toolchain. Move old files out of `dist` before rebuilding. Omitting `-Store` produces a development identity for testing only.
+3. The [Windows workflow](workflows/windows.yml) tests pull requests with the development identity. Pushes to main, the Store preparation branch and matching version tags use the assigned identity. Manual dispatch must select Store explicitly. Require a green build, isolated test installation, second clean build and matching executable hashes. Only the attestation job receives signing permissions. The private key used by the temporary runner for a test copy is discarded. The distributed EXE remains unsigned.
+4. Choose the exact reviewed main commit or its matching `v<version>` tag for release. Download the matching `ClipSync-Windows-x64` Actions artifact. [Verify the executable and evidence](../docs/verification.md#verify-the-store-executable). Retain the entire artifact for the release record. Never take the package from a different run. Do not upload a development or test-signed build.
+5. On clean client machines, exercise the [manual gates](../docs/store-audit.md) and run the [Windows App Certification Kit](https://learn.microsoft.com/en-us/windows/uwp/debug-test-perf/windows-app-certification-kit). Record the report, OS versions, MSIX version and executable digest. Review new advisories, including those outside the Windows graph.
 
-```xml
-<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
-  <parameters>
-    <parameter name="version" required="true" />
-  </parameters>
-  <zip-file>
-    <pe-file path="ClipSync.exe" product-name="ClipSync" original-filename="ClipSync.exe"
-             product-version="${version}" file-version="${version}">
-      <authenticode-sign />
-    </pe-file>
-  </zip-file>
-</artifact-configuration>
-```
+## Distribution
 
-Set the repository Actions secret `SIGNPATH_API_TOKEN` to a submitter token. Set the Actions variables `SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG` and `SIGNPATH_SIGNING_POLICY_SLUG` from the approved SignPath project.
-
-## Approve a release
-
-1. Check the version and commit. Run the workflow with signing enabled.
-2. Review the build in SignPath and approve the request within one hour. The workflow checks the publisher, timestamp, product name and version before packaging.
-3. Download the `ClipSync-Windows-x64` artifact. Verify the EXE’s digital signature and the [GitHub build records](../docs/verification.md#verify-the-download). Publish the ZIP and checksums from that run, tagged at the exact build commit. The `unsigned-input` artifact is for the signing service only.
-4. Link the [code signing policy](../docs/verification.md#code-signing-policy) on the release page and update signing status only after verifying the published download.
+- Upload only `ClipSync-Store-x64.msix` from the verified artifact in the [Partner Center draft](https://partner.microsoft.com/en-US/dashboard/products/9NFSRK82LLMS/overview). Confirm the English listing matches the reserved name, publisher, family and version. Check the restricted capability rationale, privacy, support, user-generated content, age rating, pricing, markets and any legal disclosures. Only the publisher submits for certification. [Microsoft package requirements](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/app-package-requirements)
+- For the matching public GitHub release attach `ClipSync-Windows-x64.zip`, `SHA256SUMS.txt` and `build.json` unmodified. Link the workflow run and full commit and document the source ref. The sums include the unpacked executable and the pre-Store MSIX for auditing. The ZIP is the unsigned portable alternative. Do not advertise standalone MSIX installation. Update the portable release links in both READMEs and the verification guide together.
+- Once Microsoft confirms publication, install from the Store on a clean Windows profile and run the installed verification. Record the observed package revision, SHA-256 and exact source commit. Confirm the title and public contact fields on the live page, then run `./scripts/Set-StoreListingUrl.ps1 -PublishedStoreUrl 'https://apps.microsoft.com/detail/9NFSRK82LLMS'` and commit the README change. No workflow publishes a release or submits to Microsoft automatically.
+- If any hash, identity, attestation or smoke check fails, hold distribution. Compare the signed record and original workflow artifact, fix the cause and repeat validation. For an already published regression, stop further rollout in Partner Center and submit a corrected higher version through the same review process.

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="172" height="36" viewBox="0 0 172 36">
+  <title>Get ClipSync from the Microsoft Store</title>
+  <rect x=".5" y=".5" width="171" height="35" rx="6" fill="#ff8439" stroke="#ff8439"/>
+  <g fill="#18120e">
+    <path d="M12 9h8v8h-8zM22 9h8v8h-8zM12 19h8v8h-8zM22 19h8v8h-8z"/>
+    <text x="39" y="16" font-family="Segoe UI,Arial,sans-serif" font-size="13" font-weight="600">Microsoft Store</text>
+    <text x="39" y="29" font-family="Segoe UI,Arial,sans-serif" font-size="10">Get ClipSync</text>
+  </g>
+</svg>

@@ -303,10 +303,7 @@ impl Settings {
     }
 
     fn path() -> Result<PathBuf> {
-        let dir = std::env::var_os("LOCALAPPDATA").context("Local app data is unavailable.")?;
-        let dir = PathBuf::from(dir);
-        ensure!(Self::valid_folder(&dir), "Local app data is unavailable.");
-        Ok(dir.join("ClipSync").join("settings.json"))
+        Ok(crate::profile::directory()?.join("settings.json"))
     }
 
     fn regular(info: &std::fs::Metadata) -> bool {

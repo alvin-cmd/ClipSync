@@ -34,12 +34,11 @@ fn inbox_path() -> Result<PathBuf> {
         thread_local! {
             static TEST_DATA: tempfile::TempDir = tempfile::tempdir().unwrap();
         }
-        TEST_DATA.with(|base| base.path().to_path_buf())
+        TEST_DATA.with(|base| base.path().join("ClipSync"))
     };
     #[cfg(not(test))]
-    let root =
-        PathBuf::from(std::env::var_os("LOCALAPPDATA").context("Local app data is unavailable.")?);
-    Ok(root.join("ClipSync").join("Inbox"))
+    let root = crate::profile::directory()?;
+    Ok(root.join("Inbox"))
 }
 
 pub fn inbox() -> Result<PathBuf> {

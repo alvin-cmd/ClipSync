@@ -1,6 +1,6 @@
 [package]
 name = "clipsync"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 description = "A shared replay hotkey for Windows gaming groups"
 edition = "2024"
 rust-version = "1.94"
@@ -25,6 +25,7 @@ tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros", "fs"
 windows = { version = "0.62", features = [
   "Data_Xml_Dom",
   "Foundation",
+  "Storage_Search",
   "UI_Notifications",
   "Win32_UI_Shell",
   "Win32_System_Com",
@@ -37,6 +38,7 @@ tray-icon = { version = "0.24", default-features = false }
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_Storage_FileSystem",
+  "Win32_Storage_Packaging_Appx",
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
   "Win32_Security",
@@ -56,6 +58,7 @@ windows-sys = { version = "0.61", features = [
 winresource = "0.1"
 
 [dev-dependencies]
+winit = { version = "0.30.13", default-features = false }
 tokio-websockets = { version = "0.13", features = ["server"] }
 
 # The iroh DLL includes its transitive dependencies. Optimizing only the

@@ -20,6 +20,8 @@ use windows_sys::Win32::{
 pub const BAR: f32 = 52.0;
 pub const BUTTON: f32 = 48.0;
 pub const SETTINGS_WIDTH: f32 = 64.;
+pub const PRIVACY_LEFT: f32 = 139.;
+pub const PRIVACY_WIDTH: f32 = 101.;
 const ID: usize = 0x4353;
 
 // A resume can be delivered before the UI draws another frame. Invalidate
@@ -143,6 +145,9 @@ fn hit(x: f32, y: f32, w: f32, h: f32, max: bool) -> u32 {
         }
     }
     if y >= BAR {
+        return HTCLIENT;
+    }
+    if (PRIVACY_LEFT..PRIVACY_LEFT + PRIVACY_WIDTH).contains(&x) && (11. ..41.).contains(&y) {
         return HTCLIENT;
     }
     let offset = w - x;
@@ -278,6 +283,14 @@ mod tests {
         for width in [520., 1024., 1920.] {
             let gear = width - 3. * BUTTON - SETTINGS_WIDTH / 2.;
             for maximized in [false, true] {
+                assert_eq!(
+                    hit(PRIVACY_LEFT + 1., 26., width, 660., maximized),
+                    HTCLIENT
+                );
+                assert_eq!(
+                    hit(PRIVACY_LEFT + PRIVACY_WIDTH, 26., width, 660., maximized),
+                    HTCAPTION
+                );
                 assert_eq!(hit(gear, 26., width, 660., maximized), HTCLIENT);
                 assert_eq!(hit(gear - 34., 26., width, 660., maximized), HTCAPTION);
             }

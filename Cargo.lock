@@ -752,7 +752,7 @@ dependencies = [
 
 [[package]]
 name = "clipsync"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "anyhow",
  "eframe",
@@ -773,6 +773,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-registry",
  "windows-sys 0.61.2",
+ "winit",
  "winresource",
 ]
 

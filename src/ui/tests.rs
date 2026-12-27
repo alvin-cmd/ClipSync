@@ -1,5 +1,6 @@
 use super::*;
 use egui::{Event as Input, Key, Modifiers, PointerButton, RawInput};
+mod store_capture;
 
 // Avoid competing with the production cap on concurrent opening attempts.
 use crate::session::TEST_LOBBIES as LOCAL_DISCOVERY;
@@ -70,6 +71,15 @@ impl Preview {
                 modifiers: Modifiers::NONE,
             }]);
         }
+    }
+
+    fn approve_lobby(&mut self) {
+        assert!(self.app.consent.is_some());
+        assert!(self.app.session.is_none());
+        self.frame(vec![]);
+        let button = self.app.consent_button.expect("visible consent button");
+        self.click(button.center().x, button.center().y);
+        assert!(self.app.consent.is_none());
     }
 }
 
@@ -159,6 +169,7 @@ fn compact_picker_keeps_keyboard_selection_in_view() {
         }
         assert!(
             (id == Id::new("settings-gear")
+                || id == Id::new("privacy-help-button")
                 || (1..=3).any(|n| id == Id::new(("caption", n)))
                 || hit.rect.top() >= window::BAR)
                 && hit.rect.bottom() <= size[1] + 1.,
@@ -319,7 +330,18 @@ fn lobby_settings_follow_the_live_session_through_save_cancel_and_disconnect() {
     let mut host = profile("Host");
     let mut guest = profile("Guest");
     host.click(560., 285.);
+    host.approve_lobby();
     host.wait_for(|a| a.page == Page::Room);
+    assert!(host.app.session.as_ref().unwrap().armed());
+    host.click(190., 26.);
+    assert!(host.app.policy_open && host.app.policy_paused);
+    assert!(!host.app.session.as_ref().unwrap().armed());
+    host.press(Key::Escape);
+    assert!(!host.app.policy_open);
+    assert!(!host.app.session.as_ref().unwrap().armed());
+    // Resuming is an explicit action after leaving help.
+    host.app.session.as_ref().unwrap().set_armed(true);
+    host.app.message = None;
     let room = host.app.room.as_ref().unwrap();
     let code = room.code.clone();
     let invite = room.invite.clone();
@@ -328,6 +350,7 @@ fn lobby_settings_follow_the_live_session_through_save_cancel_and_disconnect() {
     guest.click(445., 430.);
     guest.frame(vec![Input::Paste(code)]);
     guest.press(Key::Enter);
+    guest.approve_lobby();
     guest.wait_for(|a| a.page == Page::Room);
     host.wait_for(|a| a.room.as_ref().is_some_and(|r| r.members.len() == 2));
     assert_eq!(host.app.page, Page::Preferences);
@@ -457,6 +480,59 @@ impl Preview {
         panic!("Timed out on {:?}, {:?}", self.app.page, self.app.message);
     }
 }
+
+#[test]
+fn lobby_consent_can_be_cancelled_before_any_connection() {
+    let mut settings = Settings {
+        player: "Player".into(),
+        ..Settings::default()
+    };
+    settings.select(Recorder::Medal);
+    let mut view = Preview::with(settings);
+    view.click(560., 285.);
+    assert!(matches!(view.app.consent, Some(None)));
+    assert!(view.app.session.is_none());
+    assert_eq!(view.app.page, Page::Home);
+    for pressed in [true, false] {
+        view.frame(vec![Input::Key {
+            key: Key::Comma,
+            physical_key: Some(Key::Comma),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::CTRL,
+        }]);
+    }
+    assert_eq!(view.app.page, Page::Home);
+    assert!(view.app.previous.is_none());
+    assert!(view.app.session.is_none());
+    view.press(Key::Escape);
+    assert!(view.app.consent.is_none());
+    assert!(view.app.session.is_none());
+    view.click(445., 430.);
+    view.frame(vec![Input::Paste("K7M-2QX".into())]);
+    view.press(Key::Enter);
+    assert!(matches!(view.app.consent, Some(Some(_))));
+    assert!(view.app.session.is_none());
+    view.press(Key::Escape);
+    assert!(view.app.consent.is_none());
+    assert!(view.app.session.is_none());
+}
+
+#[test]
+fn privacy_help_opens_and_closes_without_starting_a_session() {
+    let mut settings = Settings {
+        player: "Player".into(),
+        ..Settings::default()
+    };
+    settings.select(Recorder::Medal);
+    let mut view = Preview::with(settings);
+    view.click(190., 26.);
+    assert!(view.app.policy_open);
+    assert!(view.app.session.is_none());
+    view.press(Key::Escape);
+    assert!(!view.app.policy_open);
+    assert_eq!(view.app.page, Page::Home);
+}
 #[test]
 fn create_join_pause_leave_and_rejoin_via_full_invite() {
     let _guard = LOCAL_DISCOVERY.lock().unwrap();
@@ -475,6 +551,7 @@ fn create_join_pause_leave_and_rejoin_via_full_invite() {
     host.app.settings.clip_folder = Some(folder.path().to_owned());
     host.app.settings.prefer_auto = true;
     host.click(560., 285.);
+    host.approve_lobby();
     host.wait_for(|a| a.page == Page::Room);
     let room = host.app.room.as_ref().unwrap();
     let code = room.code.clone();
@@ -490,6 +567,7 @@ fn create_join_pause_leave_and_rejoin_via_full_invite() {
         "https://example.test/join/{code}"
     ))]);
     guest.press(Key::Enter);
+    guest.approve_lobby();
     guest.wait_for(|a| a.page == Page::Room);
     host.wait_for(|a| a.room.as_ref().is_some_and(|r| r.members.len() == 2));
     assert!(!host.app.session.as_ref().unwrap().clips.view().automatic);
@@ -541,6 +619,7 @@ fn create_join_pause_leave_and_rejoin_via_full_invite() {
     guest.frame(vec![Input::Paste(format!("clipsync://join?invite={full}"))]);
     assert!(guest.app.invite.value().as_deref() == Some(&full));
     guest.click(890., 432.);
+    guest.approve_lobby();
     guest.wait_for(|a| a.page == Page::Room);
     host.wait_for(|a| a.room.as_ref().is_some_and(|r| r.members.len() == 2));
     host.click(906., 112.);
@@ -629,6 +708,7 @@ fn creating_and_ending_three_rooms_does_not_restore_old_events() {
     let mut client = Preview::with(settings);
     for cycle in 0..3 {
         client.click(560., 285.);
+        client.approve_lobby();
         client.wait_for(|a| a.page == Page::Room);
         if cycle == 1 {
             client.app.power = crate::window::PowerEpoch::stale();

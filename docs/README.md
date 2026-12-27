@@ -1,6 +1,6 @@
 # ClipSync player guide
 
-[ClipSync](../README.md) · [Recorders](#recorders) · [Lobbies](#lobbies) · [Sharing](#sharing) · [Privacy](#privacy) · [Help](#troubleshooting)
+[ClipSync](../README.md) · [Install](../README.md#install-on-windows) · [Recorders](#recorders) · [Lobbies](#lobbies) · [Sharing](#sharing) · [Privacy](#privacy) · [Help](#troubleshooting)
 
 ## Recorders
 
@@ -72,11 +72,11 @@ After a save request, ClipSync looks for one new, finished video in the selected
 
 ### Receive clips
 
-**Open inbox** shows received files in `%LOCALAPPDATA%\ClipSync\Inbox`. They never open automatically. Supported formats are MP4, MOV, WebM and MKV up to 512 MiB each. Incoming transfers share a 2 GiB lobby budget and a 4 GiB inbox budget. Each file counts for at least 8 MiB.
+**Open inbox** shows received files. The portable version uses `%LOCALAPPDATA%\ClipSync\Inbox`. The Store version uses `%LOCALAPPDATA%\Packages\<package-family>\LocalState\ClipSync\Inbox`. Files never open automatically. Supported formats are MP4, MOV, WebM and MKV up to 512 MiB each. Incoming transfers share a 2 GiB lobby budget and a 4 GiB inbox budget. Each file counts for at least 8 MiB.
 
 ## Privacy
 
-**Only join people you trust.** Every lobby member can trigger a local save. Guests connect to the host, and a direct connection can reveal each side’s public IP. Members see names, peer IDs, recorder choices and reported statuses.
+**Only join people you trust.** Every lobby member can trigger a local save. Guests connect to the host, and a direct connection can reveal each side’s public IP. Members see names, peer IDs, recorder choices and reported statuses. Review the disclosure before creating or joining a lobby. See the [privacy policy](../PRIVACY.md) for the full details and support options.
 
 Creating or joining a lobby uses [iroh’s public lookup and relay services](https://docs.rs/iroh/1.7.0/iroh/). Hosting publishes a temporary lookup record for the short invite. Connections to these services expose network metadata such as your IP address. Keep invites private and end the lobby when you finish playing.
 
@@ -84,7 +84,7 @@ The host receives an approved clip and forwards it to the other players. ClipSyn
 
 Trust the host with your videos and delivery counts. Upload progress counts locally queued bytes. Delivery counts reflect receipts. Pausing, leaving or changing the roster can stop a transfer, but copies already delivered cannot be recalled. Files never open automatically. Only play files from people you trust.
 
-ClipSync stores your nickname, recorder, shortcuts, sharing preference, optional folder and OBS port in `%LOCALAPPDATA%\ClipSync\settings.json`. Your shortcuts and folder path stay on your PC. The OBS password stays in memory for the session. A video can contain identifying metadata, and Windows clipboard history may retain an invite.
+ClipSync stores your nickname, recorder, shortcuts, sharing preference, optional folder and OBS port in `settings.json` in the same ClipSync folder as the inbox. Your shortcuts and folder path stay on your PC. The OBS password stays in memory for the session. A video can contain identifying metadata, and Windows clipboard history may retain an invite.
 
 ## Troubleshooting
 
@@ -124,8 +124,10 @@ Click **×** to keep ClipSync running in the tray. Click the tray icon to reopen
 
 ## Updates and removal
 
-ClipSync is portable. Exit from the tray and replace `clipsync.exe` with a newer build to update. To uninstall, delete the extracted app folder after moving out any files you want to keep. Check your inbox before removing `%LOCALAPPDATA%\ClipSync`. Your recorder keeps the original files in its own folder.
+The Microsoft Store manages updates and removal for the Store version. Move any received clips you want to keep out of the inbox before uninstalling. Windows can remove the package's local data during uninstall.
 
-Windows may retain the notification registration under `HKCU\Software\Classes\AppUserModelId\ClipSync.Desktop`.
+For the unsigned portable version, exit from the tray and replace the executable with a newer build to update. To uninstall it, delete the extracted app folder after moving out any files you want to keep. Check your inbox before removing `%LOCALAPPDATA%\ClipSync`. Your recorder keeps the original files in its own folder.
 
-[Back to ClipSync](../README.md) · [Screenshots and checks](verification.md)
+The Store and portable versions use separate profiles. Copy any clips you want to keep to a folder outside the package before switching versions. Run one version at a time. Windows may retain the portable version's notification registration under `HKCU\Software\Classes\AppUserModelId\ClipSync.Desktop`.
+
+[Back to ClipSync](../README.md) · [Screenshots and checks](verification.md) · [Privacy policy](../PRIVACY.md) · [Support](mailto:clipsync.support@gmail.com)
