@@ -28,8 +28,12 @@ foreach ($package in $packages) {
     $name = $package.name
     $version = $package.version
     if (!$package.source -or !($tree -like "$name v$version *")) { continue }
-    $files = Get-ChildItem -LiteralPath (Split-Path $package.manifest_path) -File |
-        Where-Object Name -Match '^(LICEN[CS]E|COPYING|NOTICE|COPYRIGHT|UNLICENSE)([._-].*)?$'
+    $files = @(Get-ChildItem -LiteralPath (Split-Path $package.manifest_path) -File |
+        Where-Object Name -Match '^(LICEN[CS]E|COPYING|NOTICE|COPYRIGHT|UNLICENSE)([._-].*)?$')
+    if ($name -eq 'epaint_default_fonts') {
+        $fonts = Join-Path (Split-Path $package.manifest_path) 'fonts'
+        $files += Get-ChildItem -LiteralPath $fonts -File -Filter '*.txt'
+    }
     if (!$files) {
         Write-Warning "No standalone license file for $name $version ($($package.license))"
         continue

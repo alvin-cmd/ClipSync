@@ -15,6 +15,8 @@ The recorder names and marks identify compatible apps. They belong to their resp
 
 The ClipSync mark is defined in [mark.svg](assets/mark.svg).
 
+The [egui default fonts](https://crates.io/crates/epaint_default_fonts/0.32.3) include Hack, Noto Emoji, Ubuntu Light and Emoji Icon Font. For the first Windows alpha, see the [additional license notices](https://github.com/alvin-cmd/ClipSync/releases/download/v0.1.0-alpha.5/ClipSync-Additional-Notices.txt).
+
 ## Replay preview
 
 [Formation](assets/timeline/formation.png) and its [compact version](assets/timeline/formation-compact.png) contain stills from an original flight sequence staged in Godot. Three cameras follow the same formation at seven points in time. The app renders the edge fades and playhead. The [README banner](docs/cover.png) and [mobile banner](docs/cover-mobile.png) use frames from the same sequence.
