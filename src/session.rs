@@ -170,6 +170,13 @@ impl Session {
                     return Ok(());
                 }
                 let lobby = Arc::new(lobby);
+                if let Some(folder) = settings.clip_folder.clone()
+                    && clips.set_folder(Some(folder)).is_err()
+                {
+                    feed.post(Update::Failed(
+                        "Recorder folder unavailable. Choose a folder in Clips.".into(),
+                    ));
+                }
                 clips.start(Arc::downgrade(&lobby))?;
                 clips.roster(&welcome.members);
                 let enabled = state.clone();

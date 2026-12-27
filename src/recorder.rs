@@ -224,6 +224,8 @@ pub struct Settings {
     pub key: String,
     pub group: String,
     pub obs_port: u16,
+    pub clip_folder: Option<PathBuf>,
+    pub prefer_auto: bool,
     #[serde(skip)]
     pub password: String,
 }
@@ -236,6 +238,8 @@ impl Default for Settings {
             key: String::new(),
             group: "F9".into(),
             obs_port: 4455,
+            clip_folder: None,
+            prefer_auto: false,
             password: String::new(),
         }
     }
@@ -247,6 +251,8 @@ impl Settings {
             self.recorder = Some(app);
             self.key = app.default_key().into();
             self.password.clear();
+            self.clip_folder = None;
+            self.prefer_auto = false;
         }
     }
 
@@ -298,6 +304,9 @@ impl Settings {
         };
         if settings.player.chars().count() > 18 || settings.player.chars().any(char::is_control) {
             settings.player.clear();
+        }
+        if settings.clip_folder.is_none() {
+            settings.prefer_auto = false;
         }
         Some(settings)
     }

@@ -35,7 +35,7 @@ fn local(path: &Path) -> bool {
         && !path.as_os_str().to_string_lossy()[2..].contains(':')
 }
 
-pub(super) fn check_folder(path: &Path) -> Result<()> {
+pub(crate) fn check_folder(path: &Path) -> Result<()> {
     ensure!(
         local(path) && path.parent().is_some(),
         "Choose a local recorder folder."

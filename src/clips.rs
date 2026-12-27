@@ -18,6 +18,7 @@ use std::sync::{
 use std::time::SystemTime;
 use tokio::sync::Notify;
 
+pub(crate) use files::check_folder;
 pub use files::{choose, inbox, open};
 
 #[derive(Default, Clone)]
