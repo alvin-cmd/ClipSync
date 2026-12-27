@@ -133,7 +133,13 @@ impl Discovery {
 impl ClipSync {
     pub(super) fn save_settings(&mut self, ctx: &Context) {
         let profile = self.settings.clone();
-        self.saving = Some(background(ctx, move || profile.save()));
+        self.saving = Some(
+            if let (Some(s), Some(edit)) = (&self.session, &self.previous) {
+                background(ctx, s.save_changes(&edit.original, profile))
+            } else {
+                background(ctx, move || profile.save())
+            },
+        );
     }
 
     pub(super) fn background(&mut self, ctx: &Context) {
@@ -146,24 +152,31 @@ impl ClipSync {
         if let Some(found) = self.discovery.poll(ctx, active) {
             self.detected = found;
             if self.page == Page::Choose
+                && self.previous.is_none()
                 && self.settings.recorder.is_none()
                 && let Some(one) = recorder::single(&found)
             {
                 self.settings.select(one);
             }
         }
+        let live = self.session.is_some();
+        let cfg = if live {
+            self.active_profile()
+        } else {
+            &self.settings
+        };
         let obs = self.detected[Recorder::Obs as usize] == Status::Running
-            && (self.settings.recorder == Some(Recorder::Obs) || self.page == Page::Choose);
-        if !obs || self.discovery.failed || self.editing_obs || self.settings.obs_port == 0 {
+            && (cfg.recorder == Some(Recorder::Obs) || (!live && self.page == Page::Choose));
+        if !obs || self.discovery.failed || (!live && self.editing_obs) || cfg.obs_port == 0 {
             self.replay = None;
         } else if active && !cfg!(test) && self.replay.is_none() {
             self.replay = Some(recorder::ReplayMonitor::start(
                 ctx,
-                self.settings.obs_port,
-                self.settings.password.clone(),
+                cfg.obs_port,
+                cfg.password.clone(),
             ));
         }
-        if let (Some(session), Some(app)) = (&self.session, self.settings.recorder) {
+        if let (Some(session), Some(app)) = (&self.session, self.active_profile().recorder) {
             session.reports.set(self.report(app, session.armed()));
         }
         if let Some(rx) = &self.saving {
@@ -176,9 +189,9 @@ impl ClipSync {
             };
             self.saving = None;
             match result {
+                Ok(()) if self.previous.is_some() => self.finish_settings(true),
                 Ok(()) => {
                     self.first_run = false;
-                    self.previous = None;
                     self.go(Page::Home);
                 }
                 Err(e) => self.error(e),

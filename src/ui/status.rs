@@ -49,8 +49,10 @@ impl Indicator {
                 Color32::from_rgb(233, 190, 83),
                 if report.app == Recorder::Discord {
                     "Discord is running. ClipSync can’t verify whether Discord Clips is enabled."
+                } else if report.app == Recorder::Obs {
+                    "OBS is running. ClipSync couldn’t verify the replay buffer."
                 } else {
-                    "The app is running. ClipSync hasn’t verified that clipping is active."
+                    "ClipSync detected the app. Clipping hasn’t been verified."
                 },
             ),
         };
@@ -98,11 +100,15 @@ impl ClipSync {
                 help: "Scan again to check the recorder.",
             };
         }
-        Indicator::new(
-            app,
-            self.detected[app as usize],
-            self.replay.as_ref().and_then(|r| r.active()),
-        )
+        let current = self.active_profile();
+        let same_buffer = current.obs_port == self.settings.obs_port
+            && current.password == self.settings.password;
+        let replay = if self.session.is_none() || same_buffer {
+            self.replay.as_ref().and_then(|r| r.active())
+        } else {
+            None
+        };
+        Indicator::new(app, self.detected[app as usize], replay)
     }
 }
 

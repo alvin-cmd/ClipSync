@@ -8,7 +8,12 @@ impl ClipSync {
         let cols = if w >= 742. { 3 } else { 2 };
         let gap = 12.;
         let tile_w = (w - (cols - 1) as f32 * gap) / cols as f32;
-        let tile_h = ((b.height() - 200.) / 4.).clamp(84., 108.);
+        // Keep the step indicator visible above a compact three-row grid.
+        let tile_h = if cols == 2 {
+            ((b.height() - 330.) / 3.).clamp(84., 108.)
+        } else {
+            ((b.height() - 200.) / 4.).clamp(84., 108.)
+        };
         let footer = b.bottom() - 84.;
         let grid_y = footer - 36. - (tile_h + gap) * (6 / cols) as f32 + gap;
         let scan_y = grid_y - 32.;
@@ -33,15 +38,10 @@ impl ClipSync {
         }
         let large = w >= 865.;
         let first = self.previous.is_none();
-        if first && stage.height() >= 151. {
+        if first {
             steps(ui, x, center_y - 56., 1);
         }
-        let title_y = center_y
-            - if first && stage.height() >= 151. {
-                11.
-            } else {
-                27.
-            };
+        let title_y = center_y - if first { 11. } else { 27. };
         heading(
             ui,
             x,
@@ -64,7 +64,7 @@ impl ClipSync {
             .count();
         let scanned = self.discovery.recent(ui.ctx());
         let info = if self.discovery.failed {
-            "Scan unavailable. Choose an app or retry.".to_owned()
+            "Scan failed. Choose an app or try again.".to_owned()
         } else {
             match count {
                 0 => "Select a recorder manually".into(),
@@ -139,7 +139,7 @@ impl ClipSync {
             let hover = tween(ui, hit.id.with("hover"), hit.hovered());
             let on = tween(ui, hit.id.with("selected"), selected);
             let pressed = press_feedback(ui, &hit);
-            let running = self.detected[i] == Status::Running;
+            let running = !self.discovery.failed && self.detected[i] == Status::Running;
             let live = tween(ui, hit.id.with("running"), running);
             let surface = mix(
                 mix(mix(PANEL, SURFACE, live), HOVER, hover),
@@ -221,12 +221,15 @@ impl ClipSync {
         line(ui, x, b.right(), footer);
         let mid = footer + 42.;
         if self.previous.is_some() {
-            if button(ui, r(x, mid - 20., 90., 40.), "Cancel", Normal)
-                || ui.input(|i| i.key_pressed(egui::Key::Escape))
+            if action(
+                ui,
+                r(x - 10., mid - 22., 92., 44.),
+                "Back",
+                Text,
+                Some(Glyph::Left),
+            ) || ui.input(|i| i.key_pressed(egui::Key::Escape))
             {
-                self.settings = self.previous.take().unwrap();
-                self.port = self.settings.obs_port.to_string();
-                self.go(Page::Home);
+                self.revert_recorder();
                 return;
             }
         } else {
@@ -241,12 +244,13 @@ impl ClipSync {
             );
         }
         let valid = self.settings.recorder.is_some();
-        if action(
+        if action_hint(
             ui,
-            r(b.right() - 148., mid - 22., 148., 44.),
+            r(b.right() - 153., mid - 22., 153., 44.),
             "Continue",
             if valid { Primary } else { Disabled },
             Some(Glyph::Right),
+            "Choose a recorder to continue.",
         ) {
             self.go(Page::Setup);
         }

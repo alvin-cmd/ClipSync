@@ -18,6 +18,7 @@ use windows_sys::Win32::{
 
 pub const BAR: f32 = 52.0;
 pub const BUTTON: f32 = 48.0;
+pub const SETTINGS_WIDTH: f32 = 64.;
 const ID: usize = 0x4353;
 
 pub fn motion_enabled() -> bool {
@@ -122,7 +123,7 @@ fn hit(x: f32, y: f32, w: f32, h: f32, max: bool) -> u32 {
     let offset = w - x;
     if offset > BUTTON && offset <= 2.0 * BUTTON {
         HTMAXBUTTON
-    } else if offset <= 3.0 * BUTTON {
+    } else if offset <= 3.0 * BUTTON + SETTINGS_WIDTH {
         HTCLIENT
     } else {
         HTCAPTION
@@ -231,7 +232,8 @@ mod tests {
             (960., 26., HTCLIENT),
             (928., 26., HTMAXBUTTON),
             (882., 26., HTCLIENT),
-            (826., 26., HTCAPTION),
+            (826., 26., HTCLIENT),
+            (781., 26., HTCAPTION),
             (81., 22., HTCAPTION),
             (600., 50., HTCAPTION),
             (620., 100., HTCLIENT),
@@ -241,5 +243,12 @@ mod tests {
             assert_eq!(hit(x, y, 1000., 660., false), part);
         }
         assert_eq!(hit(1., 1., 1000., 660., true), HTCAPTION);
+        for width in [520., 1024., 1920.] {
+            let gear = width - 3. * BUTTON - SETTINGS_WIDTH / 2.;
+            for maximized in [false, true] {
+                assert_eq!(hit(gear, 26., width, 660., maximized), HTCLIENT);
+                assert_eq!(hit(gear - 34., 26., width, 660., maximized), HTCAPTION);
+            }
+        }
     }
 }

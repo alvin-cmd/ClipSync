@@ -15,6 +15,7 @@ pub enum Glyph {
     Steel,
     Minus,
     Max,
+    Restore,
     Copy,
     Close,
     Refresh,
@@ -26,6 +27,7 @@ pub enum Glyph {
     Edit,
     Users,
     Settings,
+    Folder,
     Plus,
     Info,
     Shield,
@@ -53,6 +55,7 @@ impl Glyph {
             Steel => include_str!("../../assets/recorders/steelseries.svg"),
             Minus => include_str!("../../assets/icons/minus.svg"),
             Max => include_str!("../../assets/icons/square.svg"),
+            Restore => include_str!("../../assets/icons/restore.svg"),
             Copy => include_str!("../../assets/icons/copy.svg"),
             Close => include_str!("../../assets/icons/x.svg"),
             Refresh => include_str!("../../assets/icons/refresh-cw.svg"),
@@ -63,7 +66,8 @@ impl Glyph {
             Keyboard => include_str!("../../assets/icons/keyboard.svg"),
             Edit => include_str!("../../assets/icons/pencil.svg"),
             Users => include_str!("../../assets/icons/users.svg"),
-            Settings => include_str!("../../assets/icons/settings-2.svg"),
+            Folder => include_str!("../../assets/icons/folder.svg"),
+            Settings => include_str!("../../assets/icons/settings.svg"),
             Plus => include_str!("../../assets/icons/plus.svg"),
             Info => include_str!("../../assets/icons/info.svg"),
             Shield => include_str!("../../assets/icons/shield-check.svg"),
@@ -84,7 +88,7 @@ impl Glyph {
 
 fn vector(glyph: Glyph, width: u32) -> ColorImage {
     let stroke = match glyph {
-        Close | Max | Minus | Copy => "1.55",
+        Close | Max | Minus | Restore => "1.55",
         _ => "1.8",
     };
     let src = glyph

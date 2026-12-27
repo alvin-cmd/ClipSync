@@ -28,8 +28,12 @@ impl Preview {
     }
 
     fn frame(&mut self, events: Vec<Input>) {
+        self.frame_at(WINDOW, events);
+    }
+
+    fn frame_at(&mut self, size: [f32; 2], events: Vec<Input>) {
         let input = RawInput {
-            screen_rect: Some(r(0., 0., WINDOW[0], WINDOW[1])),
+            screen_rect: Some(r(0., 0., size[0], size[1])),
             events,
             ..Default::default()
         };
@@ -95,6 +99,88 @@ fn choose_a_recorder_edit_and_cancel_test() {
     assert_eq!(view.app.page, Page::Choose);
 }
 #[test]
+fn escape_dismisses_one_level_in_recorder_setup() {
+    let mut view = Preview::with(Settings::default());
+    view.click(510., 355.);
+    view.click(910., 592.);
+    view.click(504., 218.);
+    view.press(Key::Escape);
+    assert_eq!(view.app.page, Page::Setup);
+    view.click(474., 388.);
+    assert!(view.app.countdown.is_some());
+    view.press(Key::Escape);
+    assert!(view.app.countdown.is_none() && view.app.testing.is_none());
+    assert_eq!(view.app.page, Page::Setup);
+    view.press(Key::Escape);
+    assert_eq!(view.app.page, Page::Choose);
+}
+
+#[test]
+fn typing_from_the_last_empty_slot_fills_the_whole_invite() {
+    let mut cfg = Settings::default();
+    cfg.select(Recorder::Discord);
+    let mut view = Preview::with(cfg);
+    view.click(756., 432.);
+    for ch in "k7m2qx".chars() {
+        view.frame(vec![Input::Text(ch.to_string())]);
+    }
+    assert_eq!(view.app.invite.value().as_deref(), Some("K7M-2QX"));
+}
+
+#[test]
+fn compact_picker_keeps_keyboard_selection_in_view() {
+    let mut view = Preview::with(Settings::default());
+    let size = [520., 480.];
+    for _ in 0..2 {
+        view.frame_at(size, vec![]);
+    }
+    let mut reached_last_row = false;
+    for _ in 0..11 {
+        for pressed in [true, false] {
+            view.frame_at(
+                size,
+                vec![Input::Key {
+                    key: Key::Tab,
+                    physical_key: Some(Key::Tab),
+                    pressed,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+        }
+        let Some(id) = view.ctx.memory(|m| m.focused()) else {
+            continue;
+        };
+        for _ in 0..24 {
+            view.frame_at(size, vec![]);
+        }
+        let hit = view.ctx.read_response(id).unwrap();
+        if hit.rect.bottom() > 385. {
+            reached_last_row = true;
+        }
+        assert!(
+            hit.rect.top() >= 0. && hit.rect.bottom() <= size[1] + 1.,
+            "off-screen keyboard target {:?}",
+            hit.rect
+        );
+    }
+    assert!(reached_last_row);
+}
+
+#[test]
+fn action_label_contrast_survives_the_transition() {
+    let luminance = |fill: Color32| {
+        let c = egui::ecolor::Rgba::from(fill);
+        0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b()
+    };
+    for i in 0..=100 {
+        let bg = mix(HOVER, ACCENT, i as f32 / 100.);
+        let (a, b) = (luminance(bg), luminance(action_ink(bg)));
+        assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5);
+    }
+}
+
+#[test]
 fn sharing_is_opt_in_and_requires_a_folder() {
     let mut view = Preview::with(Settings::default());
     view.click(510., 355.);
@@ -111,10 +197,10 @@ fn sharing_is_opt_in_and_requires_a_folder() {
     view.click(910., 592.);
     view.wait_for(|a| a.page == Page::Home);
     assert!(!view.app.first_run && !view.app.settings.prefer_auto);
-    view.click(407., 205.);
+    view.click(848., 26.);
     view.click(781., 399.);
     assert!(view.app.settings.prefer_auto);
-    view.click(82., 592.);
+    view.click(753., 592.);
     assert_eq!(view.app.page, Page::Home);
     assert!(!view.app.settings.prefer_auto);
 }
@@ -140,13 +226,15 @@ fn segmented_input_and_settings_cancel() {
     assert!(view.app.invite.value().is_none());
     view.frame(vec![Input::Paste("k7M  2Qx".into())]);
     assert_eq!(view.app.invite.value().as_deref(), Some("K7M-2QX"));
-    view.click(407., 205.);
+    view.click(848., 26.);
     assert_eq!(view.app.page, Page::Preferences);
-    view.click(898., 180.);
+    view.click(138., 258.);
     assert_eq!(view.app.page, Page::Choose);
     view.click(100., 355.);
     assert_eq!(view.app.settings.recorder, Some(Recorder::Nvidia));
     view.click(84., 592.);
+    assert_eq!(view.app.page, Page::Preferences);
+    view.click(755., 592.);
     assert_eq!(view.app.page, Page::Home);
     assert_eq!(view.app.settings.key, "Shift+F8");
 }
@@ -159,9 +247,135 @@ fn keyboard_can_pick_a_recorder() {
     view.press(Key::Tab);
     view.press(Key::Tab);
     view.press(Key::Tab);
+    view.press(Key::Tab);
     view.press(Key::Enter);
     assert!(view.app.settings.recorder.is_some());
 }
+#[test]
+fn title_gear_preserves_setup_progress_and_warns_about_drafts() {
+    let mut view = Preview::with(Settings::default());
+    view.click(848., 26.);
+    assert_eq!(view.app.page, Page::Preferences);
+    view.click(62., 96.);
+    assert_eq!(view.app.page, Page::Choose);
+    view.click(510., 355.);
+    view.click(910., 592.);
+    assert_eq!(view.app.page, Page::Setup);
+    view.click(848., 26.);
+    assert_eq!(view.app.page, Page::Preferences);
+    view.click(848., 26.);
+    assert_eq!(view.app.page, Page::Setup);
+    view.click(910., 592.);
+    assert_eq!(view.app.page, Page::Preferences);
+    view.click(910., 592.);
+    view.wait_for(|a| a.page == Page::Home);
+    view.click(848., 26.);
+    view.click(905., 590.);
+    assert_eq!(view.app.page, Page::Preferences);
+    assert!(view.app.saving.is_none());
+    view.click(821., 260.);
+    view.press(Key::F10);
+    assert_eq!(view.app.settings.group, "F10");
+    view.click(62., 96.);
+    assert!(view.app.preferences.discard);
+    view.frame(vec![]);
+    view.press(Key::Escape);
+    assert!(!view.app.preferences.discard);
+    assert_eq!(view.app.settings.group, "F10");
+    view.frame(vec![]);
+    view.click(848., 26.);
+    assert!(view.app.preferences.discard);
+    view.frame(vec![]);
+    view.click(620., 355.);
+    assert_eq!(view.app.page, Page::Home);
+    assert_eq!(view.app.settings.group, "F9");
+}
+
+#[test]
+fn lobby_settings_follow_the_live_session_through_save_cancel_and_disconnect() {
+    let _guard = LOCAL_DISCOVERY.lock().unwrap_or_else(|e| e.into_inner());
+    let profile = |name: &str| {
+        let mut settings = Settings {
+            player: name.into(),
+            ..Settings::default()
+        };
+        settings.select(Recorder::Medal);
+        Preview::with(settings)
+    };
+    let mut host = profile("Host");
+    let mut guest = profile("Guest");
+    host.click(560., 285.);
+    host.wait_for(|a| a.page == Page::Room);
+    let room = host.app.room.as_ref().unwrap();
+    let code = room.code.clone();
+    let invite = room.invite.clone();
+    host.click(848., 26.);
+    assert_eq!(host.app.page, Page::Preferences);
+    guest.click(445., 430.);
+    guest.frame(vec![Input::Paste(code)]);
+    guest.press(Key::Enter);
+    guest.wait_for(|a| a.page == Page::Room);
+    host.wait_for(|a| a.room.as_ref().is_some_and(|r| r.members.len() == 2));
+    assert_eq!(host.app.page, Page::Preferences);
+    host.click(789., 194.);
+    host.press(Key::F7);
+    host.click(789., 260.);
+    host.press(Key::F10);
+    assert_eq!(host.app.active_profile().group, "F9");
+    assert_eq!(host.app.settings.group, "F10");
+    host.click(905., 592.);
+    host.wait_for(|a| a.page == Page::Room);
+    assert_eq!(host.app.room.as_ref().unwrap().invite, invite);
+    assert!(
+        host.app
+            .session
+            .as_ref()
+            .unwrap()
+            .uses_profile(&host.app.settings)
+    );
+    assert_eq!(host.app.settings.key, "F7");
+    guest.click(690., 592.);
+    assert!(!guest.app.session.as_ref().unwrap().armed());
+    guest.click(551., 595.);
+    guest.click(848., 26.);
+    assert_eq!(guest.app.page, Page::Preferences);
+    host.click(906., 112.);
+    guest.wait_for(|a| a.locked);
+    assert_eq!(guest.app.page, Page::Preferences);
+    guest.click(790., 260.);
+    guest.press(Key::F11);
+    guest.click(905., 592.);
+    guest.wait_for(|a| a.page == Page::Clips);
+    assert!(!guest.app.session.as_ref().unwrap().armed());
+    assert!(
+        guest
+            .app
+            .session
+            .as_ref()
+            .unwrap()
+            .uses_profile(&guest.app.settings)
+    );
+    guest.click(848., 26.);
+    guest.click(760., 590.);
+    assert_eq!(guest.app.page, Page::Clips);
+    guest.press(Key::Escape);
+    assert_eq!(guest.app.page, Page::Room);
+    guest.click(848., 26.);
+    host.click(108., 592.);
+    guest.wait_for(|a| a.session.is_none());
+    assert_eq!(guest.app.page, Page::Preferences);
+    guest.click(760., 590.);
+    assert_eq!(guest.app.page, Page::Home);
+    assert!(guest.app.room.is_none());
+    assert!(
+        guest
+            .app
+            .message
+            .as_ref()
+            .is_some_and(|(_, failed)| *failed)
+    );
+}
+
 #[test]
 fn all_pages_survive_resize_and_dpi_changes() {
     let mut settings = Settings::default();
@@ -315,13 +529,15 @@ fn rapid_navigation_preserves_profile_and_reuses_textures() {
     view.ctx.style_mut(|s| s.animation_time = 0.);
     let mut settled = None;
     for iteration in 0..50 {
-        view.click(407., 205.);
+        view.click(848., 26.);
         assert_eq!(view.app.page, Page::Preferences);
-        view.click(898., 180.);
+        view.click(138., 258.);
         assert_eq!(view.app.page, Page::Choose);
         view.click(512., 352.);
         assert_eq!(view.app.settings.recorder, Some(Recorder::Discord));
         view.click(84., 592.);
+        assert_eq!(view.app.page, Page::Preferences);
+        view.click(755., 592.);
         assert_eq!(view.app.page, Page::Home);
         assert!(view.app.transition.is_none());
         assert_eq!(view.app.settings.recorder, Some(Recorder::Medal));

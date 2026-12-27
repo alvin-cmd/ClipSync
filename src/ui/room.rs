@@ -51,9 +51,9 @@ fn key(ui: &Ui, at: egui::Pos2, value: &str, orange: bool) {
     );
     let (fill, edge, color) = if orange {
         (
-            Color32::from_white_alpha(66),
-            Color32::from_white_alpha(100),
-            Color32::from_gray(24),
+            Color32::from_rgb(255, 154, 89),
+            Color32::from_rgb(162, 77, 21),
+            Color32::from_gray(20),
         )
     } else {
         (SURFACE, OUTLINE, FG)
@@ -70,9 +70,10 @@ fn primary(
     pending: bool,
     saved: Option<Instant>,
 ) -> bool {
-    let elapsed = saved.map(|t| t.elapsed().as_secs_f32()).unwrap_or(4.);
+    let wait = crate::lobby::COOLDOWN.as_secs_f32();
+    let elapsed = saved.map(|t| t.elapsed().as_secs_f32()).unwrap_or(wait);
     let success = elapsed < 1.3;
-    let cooldown = elapsed < crate::lobby::COOLDOWN.as_secs_f32();
+    let cooldown = elapsed < wait;
     let enabled = armed && !pending && !cooldown;
     let hit = ui.interact(
         area,
@@ -110,7 +111,7 @@ fn primary(
         mix(hot, Color32::from_rgb(206, 93, 26), press),
         active,
     );
-    let fg = mix(QUIET, Color32::from_gray(20), active);
+    let fg = action_ink(fill);
     box_at(ui, area, 7, fill, fill);
     rim(ui, area, Color32::from_white_alpha((active * 50.) as u8));
     focus(ui, area, hit.has_focus());
@@ -126,10 +127,18 @@ fn primary(
     let tx = (area.left() + right - label_width + 25.) / 2.;
     let point = pos2(tx - 17., cy);
     if pending && armed {
-        ui.put(
-            Rect::from_center_size(point, vec2(18., 18.)),
-            egui::Spinner::new().size(16.).color(fg),
-        );
+        // Keep the arc visible at every phase, including reduced motion.
+        let phase = if motion(ui) {
+            ui.ctx().request_repaint();
+            ui.input(|i| (i.time * 5.) as f32)
+        } else {
+            0.
+        };
+        let arc = (0..=24)
+            .map(|i| point + egui::Vec2::angled(phase + i as f32 * 0.19) * 6.5)
+            .collect();
+        ui.painter()
+            .add(egui::Shape::line(arc, Stroke::new(1.8_f32, fg)));
     } else {
         icon(
             ui,
@@ -145,25 +154,35 @@ fn primary(
     }
     label(ui, tx, cy, title, strong(14.), fg);
     if has_key {
-        key(
-            ui,
-            pos2(area.right() - width / 2. - 12., cy),
-            shortcut,
-            armed,
-        );
+        ui.scope(|ui| {
+            if !armed {
+                ui.multiply_opacity(0.7);
+            }
+            key(
+                ui,
+                pos2(area.right() - width / 2. - 12., cy),
+                shortcut,
+                armed,
+            );
+        });
     }
     if cooldown {
         ui.ctx()
             .request_repaint_after(Duration::from_secs_f32(if success {
                 1.31 - elapsed
             } else {
-                3.01 - elapsed
+                wait + 0.01 - elapsed
             }));
     }
-    enabled
-        && hit
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked()
+    if !armed {
+        hit.on_hover_text("Resume clipping to request a clip.");
+        false
+    } else {
+        enabled
+            && hit
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+    }
 }
 
 fn invite(ui: &mut Ui, area: Rect, room: &Welcome, copied: &mut Option<Instant>) -> bool {
@@ -185,7 +204,9 @@ fn invite(ui: &mut Ui, area: Rect, room: &Welcome, copied: &mut Option<Instant>)
         let title = ui
             .painter()
             .layout_no_wrap(room.code.clone(), strong(31.), ACCENT);
-        let width = (title.size().x + 49.).min(area.width() + 6.);
+        // A code of six wide letters still needs room for its copy affordance.
+        let scale = ((area.width() - 43.) / title.size().x).min(1.);
+        let width = title.size().x * scale + 49.;
         let zone = r(x - 6., y + 26., width, 46.);
         let hit = ui
             .interact(zone, ui.id().with("code-copy"), Sense::click())
@@ -207,7 +228,7 @@ fn invite(ui: &mut Ui, area: Rect, room: &Welcome, copied: &mut Option<Instant>)
             x,
             cy,
             &room.code,
-            strong(31.),
+            strong(31. * scale),
             mix(ACCENT, Color32::from_rgb(255, 165, 99), hover),
         );
         icon(
@@ -233,7 +254,7 @@ fn invite(ui: &mut Ui, area: Rect, room: &Welcome, copied: &mut Option<Instant>)
             ui.ctx().request_repaint();
         }
     } else {
-        label(ui, x, y + 48., "Use the full invite", strong(19.), FG);
+        label(ui, x, y + 48., "Full invite only", strong(19.), FG);
     }
     if style::action(
         ui,
@@ -304,47 +325,57 @@ fn member_name(ui: &mut Ui, row: Rect, m: &shortroom::Member, me: bool, opacity:
     }
 }
 
-fn recorder_status(ui: &mut Ui, zone: Rect, report: Option<Report>, me: bool, opacity: f32) {
-    let y = zone.center().y;
-    let x = zone.left();
+fn recorder_status(ui: &mut Ui, area: Rect, report: Option<Report>, me: bool, opacity: f32) {
     let Some(report) = report else {
-        label(
-            ui,
-            x + 28.,
-            y,
-            "Unavailable",
-            font(13.),
-            QUIET.gamma_multiply(opacity),
-        );
-        ui.interact(zone, ui.id().with("no-report"), Sense::hover())
-            .on_hover_text("This player hasn’t reported a recorder status.");
         return;
     };
-    let status = status::Indicator::from_report(report);
-    let color = match report.activity {
-        Activity::Ready => GREEN,
-        Activity::Disabled => ACCENT,
-        Activity::Paused | Activity::Missing | Activity::Unknown => QUIET,
-        _ => SECONDARY,
-    };
+    let indicator = status::Indicator::from_report(report);
+    let response = ui.interact(area, ui.id().with("row-recorder"), Sense::hover());
+    let hot = tween(ui, response.id, response.hovered());
+    ui.painter().rect_filled(
+        rect(ui, area),
+        6,
+        Color32::from_white_alpha((hot * 15.) as u8),
+    );
     ui.scope(|ui| {
         ui.multiply_opacity(opacity);
-        logo(ui, report.app, pos2(x + 9., y), 16.);
-        label(ui, x + 28., y, status.label, font(13.), color);
+        logo(ui, report.app, area.center(), 20.);
     });
-    let text = if me {
-        format!("{}\n{}", report.app.name(), status.help)
-    } else {
-        format!(
-            "{} · Reported by this player\n{}",
-            report.app.name(),
-            status.help
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Image,
+            true,
+            format!("{}, {}", report.app.name(), indicator.label),
         )
-    };
-    ui.interact(zone, ui.id().with("row-recorder"), Sense::hover())
-        .on_hover_text(text);
+    });
+    let mut tip = egui::Tooltip::for_enabled(&response).gap(8.).width(225.);
+    tip.popup = tip.popup.align(egui::emath::RectAlign::LEFT).frame(
+        egui::Frame::popup(ui.style())
+            .inner_margin(10)
+            .corner_radius(7),
+    );
+    tip.show(|ui| {
+        let (body, _) = ui.allocate_exact_size(vec2(198., 45.), Sense::hover());
+        label(
+            ui,
+            body.left() + 2.,
+            body.top() + 12.,
+            report.app.name(),
+            strong(14.),
+            FG,
+        );
+        indicator.draw(ui, body.left() + 2., body.top() + 34., SECONDARY);
+        if report.activity == Activity::Running || !me {
+            ui.add_space(3.);
+            let detail = if report.activity == Activity::Running {
+                "Clipping hasn’t been verified."
+            } else {
+                "Reported by this player’s PC."
+            };
+            ui.label(egui::RichText::new(detail).font(font(12.)).color(SECONDARY));
+        }
+    });
 }
-
 fn actions_menu(ui: &mut Ui, at: egui::Pos2, slot: u8) -> (bool, bool) {
     let show = egui::Area::new(ui.id().with(("member-actions", slot)))
         .order(egui::Order::Foreground)
@@ -408,22 +439,13 @@ fn waiting(ui: &mut Ui, bounds: Rect, locked: bool, has_code: bool) {
         FG,
     );
     let hint = if locked {
-        "Unlock the lobby so friends can join with your invite."
+        "Unlock the lobby to let friends join."
     } else if has_code {
-        "Click your lobby code to copy it, then send it to a friend. They can join from Play together."
+        "Share your lobby code or full invite with friends."
     } else {
-        "Share the full invite. Your friends can paste it directly into the lobby code boxes."
+        "Friends can paste the invite to join."
     };
-    paragraph(ui, x, y + 24., w, hint, SECONDARY);
-    if locked {
-        return;
-    }
-    if has_code {
-        label(ui, x, y + 92., "On their PC", medium(14.), SECONDARY);
-        key(ui, pos2(x + 124., y + 92.), "Ctrl + V", false);
-        icon(ui, Glyph::Right, pos2(x + 171., y + 92.), 15., QUIET);
-        key(ui, pos2(x + 213., y + 92.), "Enter", false);
-    }
+    paragraph(ui, x, y + 22., w, hint, SECONDARY);
 }
 impl ClipSync {
     pub(super) fn room(&mut self, ui: &mut Ui, b: Rect) {
@@ -494,7 +516,11 @@ impl ClipSync {
             r(
                 x,
                 y,
-                if wide { left.width() - 2. * pad } else { 201. },
+                if wide {
+                    left.width() - 2. * pad
+                } else {
+                    212. - pad
+                },
                 115.,
             ),
             room,
@@ -518,19 +544,13 @@ impl ClipSync {
             line(ui, sx, end, sy + 59.);
         }
         let key_w = key_width(ui, &self.settings.group);
-        let short = end - sx - key_w < 127.;
-        label(
-            ui,
-            sx,
-            gy,
-            if short { "Shortcut" } else { "Group shortcut" },
-            font(14.),
-            SECONDARY,
-        );
+        label(ui, sx, gy, "Group clip", font(14.), SECONDARY);
         key(ui, pos2(end - key_w / 2., gy), &self.settings.group, false);
         let auto_confirm =
             self.ask_auto && room.members.len() > 1 && clips.folder.is_some() && armed;
-        let sharing = if auto_confirm {
+        let sharing = if !armed {
+            "Paused"
+        } else if auto_confirm {
             "Review"
         } else if clips.automatic {
             "Automatic"
@@ -664,7 +684,7 @@ impl ClipSync {
                 let mut name = row;
                 let me = m.slot == room.me;
                 let opacity = if old.is_some() { 1. } else { t };
-                let start = right - if host { 188. } else { 149. };
+                let start = right - if host { 80. } else { 38. };
                 name.max.x = start - 8.;
                 member_name(ui, name, m, me, opacity);
                 let report = if me {
@@ -672,7 +692,7 @@ impl ClipSync {
                 } else {
                     self.session.as_ref().and_then(|s| s.reports.get(m))
                 };
-                recorder_status(ui, r(start, cy - 16., 144., 32.), report, me, opacity);
+                recorder_status(ui, r(start, cy - 17., 34., 34.), report, me, opacity);
                 if allow {
                     if mini(
                         ui,
@@ -688,14 +708,18 @@ impl ClipSync {
                         changed = true;
                         ui.ctx().request_repaint();
                     }
+                    if self.removing == Some(m.slot) && !ui.clip_rect().contains(row.center()) {
+                        self.removing = None;
+                    }
                     if self.removing == Some(m.slot) {
+                        let limit = footer.min(ui.clip_rect().bottom());
                         at = Some((
                             pos2(
                                 right - 158.,
-                                if cy + 72. < footer {
-                                    cy + 17.
+                                if row.bottom() + 56. < limit {
+                                    row.bottom() + 2.
                                 } else {
-                                    cy - 65.
+                                    row.top() - 50.
                                 },
                             ),
                             m,
@@ -748,18 +772,15 @@ impl ClipSync {
             ("Paused. Save requests and clip sharing are off.", false)
         } else if clips.sending {
             ("Sending your clip to the lobby…", false)
+        } else if !clips.message.is_empty() {
+            (clips.message.as_str(), false)
         } else if clips.queued > 0 {
-            (
-                "Review your clip in Clips before sending it to the lobby.",
-                false,
-            )
+            ("Open Clips to review pending videos before sharing.", false)
         } else if auto_confirm {
             (
                 "Review the players in Clips before starting automatic sharing.",
                 false,
             )
-        } else if !clips.message.is_empty() {
-            (clips.message.as_str(), false)
         } else if clips.automatic {
             ("Automatic sharing is on for these players.", false)
         } else {
@@ -785,14 +806,17 @@ impl ClipSync {
             17.,
             color,
         );
-        paragraph(
-            ui,
-            b.left() + 26.,
-            footer - 49.,
-            b.width() - 26.,
-            notice,
-            color,
-        );
+        let notice_area = r(b.left() + 26., footer - 49., b.width() - 26., 42.);
+        let mut job =
+            egui::text::LayoutJob::simple(notice.into(), font(14.), color, notice_area.width());
+        job.sections[0].format.line_height = Some(21.);
+        job.wrap.max_rows = 2;
+        let text = ui.painter().layout_job(job);
+        if text.elided {
+            ui.interact(notice_area, ui.id().with("lobby-notice"), Sense::hover())
+                .on_hover_text(notice);
+        }
+        ui.painter().galley(snap(ui, notice_area.min), text, color);
 
         line(ui, b.left(), right, footer);
         let small = b.width() < 645.;
@@ -848,11 +872,13 @@ impl ClipSync {
             self.message = None;
             ui.ctx().request_repaint();
         }
-        if self
-            .pending
-            .is_some_and(|p| p.elapsed() > Duration::from_secs(3))
-        {
-            self.pending = None;
+        if let Some(start) = self.pending {
+            let remaining = Duration::from_secs(3).saturating_sub(start.elapsed());
+            if remaining.is_zero() {
+                self.pending = None;
+            } else {
+                ui.ctx().request_repaint_after(remaining);
+            }
         }
         if primary(
             ui,

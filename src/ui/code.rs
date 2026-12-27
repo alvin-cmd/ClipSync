@@ -91,6 +91,12 @@ impl Invite {
         let a = self.anchor.unwrap_or(self.caret);
         a.min(self.caret)..a.max(self.caret)
     }
+    fn end(&self) -> usize {
+        self.slots
+            .iter()
+            .rposition(Option::is_some)
+            .map_or(0, |i| i + 1)
+    }
     fn go(&mut self, next: usize, select: bool) {
         if select {
             self.anchor.get_or_insert(self.caret);
@@ -111,7 +117,10 @@ impl Invite {
             self.slots[range].fill(None);
         } else {
             if back {
-                self.caret = self.caret.saturating_sub(1);
+                if self.caret == 0 {
+                    return;
+                }
+                self.caret -= 1;
             }
             if self.caret < 6 {
                 self.slots[self.caret] = None;
@@ -120,6 +129,10 @@ impl Invite {
         self.anchor = None;
     }
     fn input(&mut self, source: &str, paste: bool) {
+        // A failed replacement must not leave the previous invite marked ready.
+        if self.full.is_some() && !source.trim().is_empty() {
+            self.clear();
+        }
         if source.len() > 4096 {
             self.error = Some(INVALID);
             return;
@@ -142,11 +155,7 @@ impl Invite {
             self.error = Some(if paste { INVALID } else { BAD_KEY });
             return;
         }
-        let start = if self.full.is_some() {
-            0
-        } else {
-            self.selection().start
-        };
+        let start = self.selection().start;
         if start + clean.len() > 6 {
             self.error = Some(if paste {
                 INVALID
@@ -155,7 +164,7 @@ impl Invite {
             });
             return;
         }
-        if self.full.is_some() || !self.selection().is_empty() {
+        if !self.selection().is_empty() {
             self.erase(false);
         }
         self.error = None;
@@ -171,16 +180,27 @@ impl Invite {
                 if self.value().is_some() {
                     return true;
                 }
-                self.error = Some("Enter all six characters to join.");
+                self.error
+                    .get_or_insert("Enter all six characters to join.");
             }
             Key::A if mods.command || mods.ctrl => {
                 self.anchor = Some(0);
                 self.caret = 6;
             }
-            Key::ArrowLeft => self.go(self.caret.saturating_sub(1), mods.shift),
-            Key::ArrowRight => self.go(self.caret + 1, mods.shift),
+            Key::ArrowLeft | Key::ArrowRight => {
+                let selection = self.selection();
+                let left = key == Key::ArrowLeft;
+                let next = if !mods.shift && !selection.is_empty() {
+                    if left { selection.start } else { selection.end }
+                } else if left {
+                    self.caret.saturating_sub(1)
+                } else {
+                    self.caret + 1
+                };
+                self.go(next.min(self.end()), mods.shift);
+            }
             Key::Home => self.go(0, mods.shift),
-            Key::End => self.go(6, mods.shift),
+            Key::End => self.go(self.end(), mods.shift),
             Key::Backspace => self.erase(true),
             Key::Delete => self.erase(false),
             _ => {}
@@ -190,8 +210,13 @@ impl Invite {
 
     pub fn show(&mut self, ui: &mut Ui, area: Rect) -> Edit {
         let id = ui.id().with("lobby-code");
+        let edit_area = if self.full.is_some() {
+            Rect::from_min_max(area.min, area.max - vec2(46., 0.))
+        } else {
+            area
+        };
         let hit = ui
-            .interact(area, id, Sense::click_and_drag())
+            .interact(edit_area, id, Sense::click_and_drag())
             .on_hover_cursor(CursorIcon::Text);
         let width = (area.width() - 60.) / 6.;
         let cell = |i: usize| {
@@ -211,21 +236,26 @@ impl Invite {
         if let Some(p) = hit.interact_pointer_pos() {
             if hit.clicked() || hit.drag_started() {
                 hit.request_focus();
-                if self.full.is_some() && p.x > area.right() - 46. {
-                    self.clear();
-                } else if hit.double_clicked() {
+                if hit.double_clicked() {
                     self.anchor = Some(0);
                     self.caret = 6;
                 } else {
                     let i = index(ui.input(|i| i.pointer.press_origin()).unwrap_or(p));
-                    self.go(i, ui.input(|i| i.modifiers.shift));
+                    // Clicking anywhere in an empty field starts at slot one.
+                    self.go(i.min(self.end()), ui.input(|i| i.modifiers.shift));
                 }
             }
             if hit.dragged() && self.full.is_none() {
                 let i = index(p);
-                let a = self.anchor.unwrap_or(self.caret).min(5);
-                self.anchor = Some(a);
-                self.caret = if i >= a { i + 1 } else { i };
+                let a = index(ui.input(|i| i.pointer.press_origin()).unwrap_or(p));
+                let end = self.end();
+                if i >= a {
+                    self.anchor = Some(a.min(end));
+                    self.caret = (i + 1).min(end);
+                } else {
+                    self.anchor = Some((a + 1).min(end));
+                    self.caret = i.min(end);
+                }
             }
         }
         let mut submit = false;
@@ -315,7 +345,7 @@ impl Invite {
                 ui,
                 area,
                 RECESS,
-                if hit.has_focus() { ACCENT } else { OUTLINE },
+                if hit.has_focus() { ACCENT } else { INPUT_EDGE },
             );
             icon(
                 ui,
@@ -332,13 +362,16 @@ impl Invite {
                 medium(15.),
                 FG,
             );
-            icon(
+            if mini(
                 ui,
+                Rect::from_center_size(area.right_center() - vec2(23., 0.), vec2(36., 36.)),
+                "Clear invite",
                 Glyph::Close,
-                area.right_center() - vec2(23., 0.),
-                16.,
-                QUIET,
-            );
+            ) {
+                self.clear();
+                hit.request_focus();
+                ui.ctx().request_repaint();
+            }
         } else {
             let range = self.selection();
             let bad = tween(ui, id.with("invalid"), self.error.is_some());
@@ -359,7 +392,7 @@ impl Invite {
                     focus,
                 );
                 let stroke = mix(
-                    mix(if hover { QUIET } else { OUTLINE }, ACCENT, focus),
+                    mix(if hover { QUIET } else { INPUT_EDGE }, ACCENT, focus),
                     ERROR,
                     bad,
                 );
@@ -372,7 +405,7 @@ impl Invite {
                         strong(24.),
                         mix(SECONDARY, FG, filled),
                     );
-                } else if active {
+                } else if active && range.is_empty() {
                     let x = px(ui, b.center().x);
                     ui.painter()
                         .rect_filled(r(x, b.center().y - 10., hair(ui), 20.), 0, ACCENT);
@@ -431,6 +464,25 @@ mod tests {
             assert!(code.value().is_none(), "{bad}");
         }
     }
+    #[test]
+    fn selection_collapses_and_backspace_stops_at_the_first_slot() {
+        let mut code = Invite::default();
+        code.input("K7M", false);
+        code.key(Key::Home, Modifiers::NONE);
+        code.key(Key::Backspace, Modifiers::NONE);
+        assert_eq!(code.slots[0], Some('K'));
+        code.key(Key::End, Modifiers::NONE);
+        assert_eq!(code.caret, 3);
+        code.key(Key::ArrowLeft, Modifiers::SHIFT);
+        code.key(Key::ArrowLeft, Modifiers::NONE);
+        assert_eq!(code.caret, 2);
+        code.key(Key::A, Modifiers::CTRL);
+        code.key(Key::ArrowRight, Modifiers::NONE);
+        assert_eq!(code.caret, 3);
+        code.input("2QX", false);
+        assert_eq!(code.value().as_deref(), Some("K7M-2QX"));
+    }
+
     #[test]
     fn replace_range_navigate_and_validate() {
         let mut code = Invite::default();

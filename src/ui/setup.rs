@@ -1,24 +1,56 @@
 use super::*;
 
+// egui releases focus before drawing the field. The first Escape should end
+// editing without also navigating away from the form.
+pub(super) fn guard_shortcut_escape(fields: &Ui) {
+    let editing = fields.memory(|m| {
+        ["local", "group"]
+            .iter()
+            .any(|id| m.had_focus_last_frame(fields.id().with(("field", *id))))
+    });
+    if editing {
+        fields.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    }
+}
+
+// Validation errors can include a long OS explanation. Keep the controls
+// unobstructed, with the complete message available on hover or to a reader.
+pub(super) fn feedback_text(ui: &Ui, area: Rect, text: &str, color: Color32) {
+    let mut job = egui::text::LayoutJob::simple(text.into(), font(14.), color, area.width());
+    job.sections[0].format.line_height = Some(21.);
+    job.wrap.max_rows = (area.height() / 21.).max(1.) as usize;
+    let galley = ui.painter().layout_job(job);
+    if galley.elided {
+        let hit = ui.interact(area, ui.id().with("feedback"), Sense::hover());
+        hit.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
+        hit.on_hover_text(text);
+    }
+    ui.painter().galley(snap(ui, area.min), galley, color);
+}
+
 impl ClipSync {
+    pub(super) fn recorder_badge(&self, ui: &Ui, app: Recorder, at: egui::Pos2) {
+        logo(ui, app, pos2(at.x + 18., at.y), 32.);
+        label(ui, at.x + 48., at.y - 12., app.name(), medium(15.), FG);
+        let indicator = self.indicator(app);
+        indicator.draw(ui, at.x + 48., at.y + 11., SECONDARY);
+        indicator.explain(ui, r(at.x, at.y - 25., 214., 51.));
+    }
+
     fn recorder_info(&mut self, ui: &mut Ui, area: Rect, app: Recorder, editing: bool) {
         frame(ui, area, PANEL, EDGE);
         let x = area.left() + 22.;
         let top = area.top();
         let short = area.height() < 160.;
-        let y = top + if short { 38. } else { 48. };
-        light(
-            ui,
-            area.shrink(2.),
-            pos2(x + 20., y),
-            vec2(65., 51.),
-            Color32::from_white_alpha(7),
-        );
-        logo(ui, app, pos2(x + 20., y), 39.);
-        label(ui, x + 60., y - 10., app.name(), strong(16.), FG);
-        let indicator = self.indicator(app);
-        indicator.draw(ui, x + 60., y + 13., SECONDARY);
-        indicator.explain(ui, r(x + 60., y + 1., 145., 24.));
+        let y = top
+            + if short {
+                38.
+            } else if editing {
+                48.
+            } else {
+                40.
+            };
+        self.recorder_badge(ui, app, pos2(x, y));
         if editing {
             if short {
                 paragraph(ui, x, top + 69., area.width() - 44., app.hint(), SECONDARY);
@@ -29,17 +61,7 @@ impl ClipSync {
             }
             return;
         }
-        if mini(
-            ui,
-            r(area.right() - 51., y - 17., 34., 34.),
-            "Settings",
-            Glyph::Settings,
-        ) {
-            self.previous = Some(self.settings.clone());
-            self.discovery.refresh(ui.ctx(), false);
-            self.go(Page::Preferences);
-        }
-        let split = top + if short { 73. } else { 88. };
+        let split = top + if short { 69. } else { 81. };
         line(ui, x, area.right() - 22., split);
         let key_x = x + if area.width() > 350. { 116. } else { 96. };
         for (i, (desc, key)) in [
@@ -49,12 +71,12 @@ impl ClipSync {
         .into_iter()
         .enumerate()
         {
-            let cy = split + 27. + i as f32 * 36.;
+            let cy = split + 27. + i as f32 * if short { 33. } else { 36. };
             label(ui, x, cy, desc, font(13.), SECONDARY);
             if i == 0 && app == Recorder::Obs {
                 label(ui, key_x, cy, "OBS WebSocket", medium(13.), FG);
             } else {
-                caps(ui, key_x, cy, key);
+                caps_fit(ui, key_x, cy, key, area.right() - key_x - 20.);
             }
         }
     }
@@ -77,7 +99,7 @@ impl ClipSync {
         heading(
             ui,
             b.left(),
-            top + 45.,
+            b.top() + 48.,
             if obs {
                 "Connect OBS Studio"
             } else {
@@ -85,10 +107,15 @@ impl ClipSync {
             },
             31.,
         );
-        if self.first_run {
-            steps(ui, b.right() - 141., top + 45., 2);
+        if self.first_run && self.previous.is_none() {
+            steps(ui, b.right() - 142., b.top() + 48., 2);
         }
-        let left = r(b.left(), top + 92., pane_w, if wide { 276. } else { 148. });
+        let left = r(
+            b.left(),
+            (top + 92.).min(b.top() + 114.),
+            pane_w,
+            if wide { 276. } else { 148. },
+        );
         self.recorder_info(ui, left, app, true);
         let x = if wide { left.right() + 40. } else { b.left() };
         let w = b.right() - x;
@@ -98,6 +125,12 @@ impl ClipSync {
             left.bottom() + 20.
         };
         let mut fields = ui.new_child(egui::UiBuilder::new().id_salt("settings"));
+        guard_shortcut_escape(&fields);
+        let escape = !self.editing_obs && ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if escape && self.countdown.is_some() {
+            self.countdown = None;
+            ui.ctx().request_repaint();
+        }
         if busy {
             fields.disable();
         }
@@ -129,7 +162,9 @@ impl ClipSync {
                 ui.ctx().request_repaint();
             }
             if port.changed() || pass.changed() {
-                self.replay = None;
+                if self.session.is_none() {
+                    self.replay = None;
+                }
                 true
             } else {
                 false
@@ -157,15 +192,19 @@ impl ClipSync {
             "group",
             &mut self.settings.group,
         );
+        self.preferences.capturing = shortcut_focused(&fields);
         if changed || group {
             self.message = None;
         }
         let route = self.settings.route();
         let tip = if let Some(end) = self.countdown {
-            format!(
-                "Switch to the game. Saving in {} s…",
-                end.saturating_duration_since(Instant::now()).as_secs() + 1
-            )
+            let seconds = end
+                .saturating_duration_since(Instant::now())
+                .as_secs_f32()
+                .ceil() as u64;
+            format!("Switch to your game. Saving in {seconds} s…")
+        } else if self.testing.is_some() {
+            "Waiting for your recorder…".into()
         } else {
             "You’ll have 4 seconds to switch to your game.".into()
         };
@@ -176,7 +215,7 @@ impl ClipSync {
         } else {
             "Test clip"
         };
-        if action(
+        if action_hint(
             ui,
             r(x, y + 202., 132., 40.),
             text,
@@ -185,7 +224,16 @@ impl ClipSync {
             } else {
                 Disabled
             },
-            Some(if busy { Glyph::Close } else { Glyph::Play }),
+            Some(if self.countdown.is_some() {
+                Glyph::Close
+            } else {
+                Glyph::Play
+            }),
+            if busy {
+                "A request is in progress."
+            } else {
+                "Check your recorder and shortcuts first."
+            },
         ) {
             self.message = None;
             self.countdown = if self.countdown.is_none() {
@@ -195,25 +243,41 @@ impl ClipSync {
             };
             ui.ctx().request_repaint();
         }
+        let tip_y = if ui
+            .painter()
+            .layout_no_wrap(tip.clone(), font(14.), SECONDARY)
+            .size()
+            .x
+            > w - 148.
+        {
+            y + 201.
+        } else {
+            y + 211.5
+        };
         paragraph(
             ui,
             x + 148.,
-            y + 210.,
+            tip_y,
             w - 148.,
             &tip,
-            if busy { ACCENT } else { SECONDARY },
+            if self.countdown.is_some() {
+                ACCENT
+            } else {
+                SECONDARY
+            },
         );
-        if let Err(e) = &route {
-            paragraph(ui, x, y + 265., w, &format!("{e:#}"), ERROR);
-        } else if let Some((msg, failed)) = &self.message {
-            paragraph(
+        let feedback = r(x, y + 265., w, footer - y - 271.);
+        if !obs && self.settings.key.trim().is_empty() {
+            feedback_text(
                 ui,
-                x,
-                y + 265.,
-                w,
-                msg,
-                if *failed { ERROR } else { SECONDARY },
+                feedback,
+                "Enter the shortcut your recorder uses to save a clip, such as Alt+C.",
+                SECONDARY,
             );
+        } else if let Err(e) = &route {
+            feedback_text(ui, feedback, &format!("{e:#}"), ERROR);
+        } else if let Some((msg, failed)) = &self.message {
+            feedback_text(ui, feedback, msg, if *failed { ERROR } else { SECONDARY });
         } else {
             paragraph(
                 ui,
@@ -223,7 +287,7 @@ impl ClipSync {
                 if obs {
                     "The group shortcut is active only while you’re in a lobby."
                 } else {
-                    "Choose a unique shortcut. Other apps can respond if they use the same one."
+                    "For group clips, choose a shortcut that other apps don’t use."
                 },
                 QUIET,
             );
@@ -231,19 +295,26 @@ impl ClipSync {
         line(ui, b.left(), b.right(), footer);
         if action(
             ui,
-            r(b.left() - 10., footer + 22., 92., 40.),
+            r(b.left() - 10., footer + 20., 92., 44.),
             "Back",
             if busy { Disabled } else { Text },
             Some(Glyph::Left),
-        ) {
-            self.go(Page::Choose);
+        ) || (escape && !busy)
+        {
+            if self.previous.is_some() {
+                self.revert_recorder();
+            } else {
+                self.go(Page::Choose);
+            }
+            return;
         }
-        if button(
+        let first = self.first_run && self.previous.is_none();
+        if action_hint(
             ui,
-            r(b.right() - 152., footer + 20., 152., 44.),
+            r(b.right() - 153., footer + 20., 153., 44.),
             if self.saving.is_some() {
                 "Saving…"
-            } else if self.first_run {
+            } else if first {
                 "Continue"
             } else if self.previous.is_some() {
                 "Done"
@@ -254,6 +325,12 @@ impl ClipSync {
                 Primary
             } else {
                 Disabled
+            },
+            first.then_some(Glyph::Right),
+            if busy {
+                "Wait for the current request to finish."
+            } else {
+                "Check your recorder and shortcuts first."
             },
         ) && let Ok((group, target)) = route
         {
@@ -288,12 +365,20 @@ impl ClipSync {
                 })
             .max(0.)
                 / 2.;
-        heading(ui, x, y + 45., "Play together", 32.);
+        heading(ui, x, y + 32., "Play together", 31.);
+        label(
+            ui,
+            x,
+            y + 65.,
+            "Create or join a lobby for up to 8 players.",
+            font(14.),
+            SECONDARY,
+        );
         let panel = r(
             x,
             y + 92.,
             if wide { (w * 0.424).max(332.) } else { w },
-            if wide { 180. } else { 156. },
+            if wide { 172. } else { 156. },
         );
         self.recorder_info(ui, panel, app, false);
         if self.page != Page::Home {
@@ -301,7 +386,7 @@ impl ClipSync {
         }
         let nx = if wide { panel.right() + 40. } else { x };
         let ny = if wide {
-            panel.top() + 6.
+            panel.top() + 8.
         } else {
             panel.bottom() + 20.
         };
@@ -319,10 +404,11 @@ impl ClipSync {
         if name.changed() {
             self.message = None;
         }
-        let named = !self.settings.player.trim().is_empty();
-        let host = action(
+        let named = crate::lobby::nickname(&self.settings.player).is_ok();
+        let needs_name = "Enter a nickname to create a lobby.";
+        let host = action_hint(
             ui,
-            r(nx, ny + 100., 164., 44.),
+            r(nx, ny + 107., 178., 44.),
             "Create lobby",
             if !named {
                 Disabled
@@ -332,23 +418,14 @@ impl ClipSync {
                 Primary
             },
             Some(Glyph::Plus),
+            needs_name,
         );
         if host {
             self.connect(ui.ctx(), None);
             return;
         }
-        if nw > 360. {
-            label(
-                ui,
-                nx + 182.,
-                ny + 122.,
-                "Up to 8 players",
-                font(13.),
-                QUIET,
-            );
-        }
         let join_y = if wide {
-            panel.bottom() + 32.
+            panel.bottom() + 36.
         } else {
             ny + 170.
         };
@@ -379,9 +456,9 @@ impl ClipSync {
         );
         label(
             ui,
-            if stacked { left + 34. } else { left },
+            left + 34.,
             text_y + 14.,
-            "Enter your code to join your friends.",
+            "Paste a code or full invite.",
             font(13.),
             SECONDARY,
         );
@@ -404,52 +481,56 @@ impl ClipSync {
         }
         let invite = self.invite.value();
         let valid = invite.is_some() && named;
-        let clicked = action(
+        let clicked = action_hint(
             ui,
             r(boxes.right() + 16., row_y, btn_w, 56.),
             "Join lobby",
             if valid { Primary } else { Disabled },
             Some(Glyph::Right),
+            if !named {
+                "Enter a nickname to join."
+            } else {
+                "Enter all six characters or paste a full invite."
+            },
         );
         if (clicked || edit.submit) && valid {
             self.connect(ui.ctx(), invite);
             return;
         }
-        let message = if let Some(err) = self.invite.error {
+        if edit.submit && !named {
+            name.request_focus();
+        }
+        let message = if !named && !self.settings.player.trim().is_empty() {
+            Some(("Use a nickname of 1–18 visible characters.", true))
+        } else if let Some(err) = self.invite.error {
             Some((err, true))
         } else if invite.is_some() && !named {
             Some(("Enter your nickname to join.", false))
         } else {
             self.message.as_ref().map(|(s, e)| (s.as_str(), *e))
         };
+        let fy = b.bottom() - 84.;
         if let Some((msg, err)) = message {
-            paragraph(
+            feedback_text(
                 ui,
-                x,
-                area.bottom() + 10.,
-                w,
+                r(x, area.bottom() + 10., w, fy - area.bottom() - 14.),
                 msg,
                 if err { ERROR } else { SECONDARY },
             );
         }
-        let fy = b.bottom() - 72.;
         line(ui, x, b.right(), fy);
-        icon(ui, Glyph::Shield, pos2(x + 10., fy + 35.), 19., QUIET);
+        icon(ui, Glyph::Shield, pos2(x + 10., fy + 42.), 18., QUIET);
         label(
             ui,
-            x + 32.,
-            fy + 25.,
-            "Any player can request a clip. You decide what to share.",
+            x + 30.,
+            fy + 42.,
+            if self.settings.prefer_auto {
+                "Confirm your lobby before automatic sharing starts."
+            } else {
+                "You choose which clips to share."
+            },
             font(13.),
             SECONDARY,
-        );
-        label(
-            ui,
-            x + 32.,
-            fy + 46.,
-            "Change sharing in Settings or open Clips in a lobby.",
-            font(13.),
-            QUIET,
         );
     }
 }

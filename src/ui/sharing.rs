@@ -1,6 +1,6 @@
 use super::*;
 use crate::clips::{self, Clips};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 type Pick = mpsc::Receiver<Result<Option<PathBuf>>>;
 
@@ -44,11 +44,46 @@ impl Panel {
 }
 
 pub(super) fn clipped(ui: &Ui, x: f32, y: f32, width: f32, text: String) {
+    fonts::support(ui.ctx(), &text);
     let mut job = egui::text::LayoutJob::simple_singleline(text, font(14.), SECONDARY);
     job.wrap = egui::text::TextWrapping::truncate_at_width(width);
     let g = ui.painter().layout_job(job);
     ui.painter()
         .galley(snap(ui, pos2(x, y - g.size().y / 2.)), g, SECONDARY);
+}
+
+pub(super) fn folder_path(ui: &Ui, path: &Path, x: f32, cy: f32, width: f32) {
+    let full = path.display().to_string();
+    let fits = |text: &str| {
+        ui.painter()
+            .layout_no_wrap(text.into(), font(14.), SECONDARY)
+            .size()
+            .x
+            <= width
+    };
+    let mut shown = full.clone();
+    if !fits(&full)
+        && let Some(name) = path.file_name()
+    {
+        shown = format!("…\\{}", name.to_string_lossy());
+        if let Some(parent) = path.parent().and_then(Path::file_name) {
+            let pair = format!(
+                "…\\{}\\{}",
+                parent.to_string_lossy(),
+                name.to_string_lossy()
+            );
+            if fits(&pair) {
+                shown = pair;
+            }
+        }
+    }
+    clipped(ui, x, cy, width, shown);
+    ui.interact(
+        r(x, cy - 13., width, 26.),
+        ui.id().with("shared-folder"),
+        Sense::hover(),
+    )
+    .on_hover_text(full);
 }
 
 impl ClipSync {
@@ -65,7 +100,8 @@ impl ClipSync {
         let panel = &mut self.sharing;
         panel.poll(&clips);
         let view = clips.view();
-        if self.ask_auto && view.folder.is_some() && room.members.len() > 1 && armed {
+        let selecting = panel.picker.is_some();
+        if self.ask_auto && view.folder.is_some() && room.members.len() > 1 && armed && !selecting {
             panel.confirm = true;
             self.ask_auto = false;
         }
@@ -76,26 +112,41 @@ impl ClipSync {
             .map(|p| p.name.as_str())
             .collect::<Vec<_>>()
             .join(", ");
-        let ready = armed && !names.is_empty() && !view.sending;
+        let picking = selecting.then_some("Finish choosing a file or folder first.");
+        let sending = view
+            .sending
+            .then_some("Wait for the current transfer to finish.");
+        let blocked = if !armed {
+            Some("Resume clipping in the lobby first.")
+        } else if names.is_empty() {
+            Some("Invite a friend to the lobby first.")
+        } else {
+            sending
+        };
         let x = b.left();
         let w = b.width();
         let right = b.right();
         let compact = w < 720.;
         let top = b.top() + 38.;
-        let selecting = panel.picker.is_some();
         heading(ui, x, top, "Clip sharing", 30.);
         let inbox = if view.received == 0 {
             "Open inbox".to_owned()
         } else {
             format!("Inbox ({})", view.received)
         };
-        if button(ui, r(right - 140., top - 19., 140., 38.), &inbox, Normal) {
+        if style::action(
+            ui,
+            r(right - 140., top - 19., 140., 38.),
+            &inbox,
+            Normal,
+            Some(Glyph::Folder),
+        ) {
             panel.result(clips::inbox().and_then(|path| clips::open(&path)));
         }
         let audience = if names.is_empty() {
             "Waiting for friends to join.".into()
         } else {
-            format!("Sharing with {names}")
+            format!("Recipients  ·  {names}")
         };
         // All recipients must stay visible, even with seven long names.
         let names_height = paragraph(ui, x, top + 30., w, &audience, SECONDARY);
@@ -105,6 +156,8 @@ impl ClipSync {
         let left = x + 22.;
         let mode = if panel.confirm {
             "Share new clips automatically?"
+        } else if !armed {
+            "Sharing paused"
         } else if view.automatic {
             "Automatic sharing"
         } else {
@@ -119,32 +172,37 @@ impl ClipSync {
             if view.automatic { ACCENT } else { FG },
         );
         let help = if panel.confirm {
-            "Any new video in this folder right after a request could be sent to these players. Use a dedicated clips folder."
+            "Any new video saved to this folder after a request could be sent to these players. Use a dedicated clips folder."
+        } else if !armed {
+            "Resume clipping in the lobby to send or receive clips."
         } else if view.automatic {
-            "New clips go to the current players. A player change or pause turns this off."
+            "New clips go to these players. Automatic sharing stops if you pause or the player list changes."
         } else if view.folder.is_some() {
-            "Review new clips from this folder before sending them to everyone."
+            "Review new clips from this folder before sharing them."
         } else {
             "Review every clip before it goes to the lobby. Automatic sharing requires a dedicated recorder folder."
         };
         paragraph(ui, left, y + 49., w - 44., help, SECONDARY);
         let row = y + section_h - 58.;
-        if panel.confirm {
+        let confirming = panel.confirm;
+        if confirming {
             if button(ui, r(left, row, 98., 38.), "Cancel", Normal) {
                 panel.confirm = false;
             }
-            if button(
+            if style::action_hint(
                 ui,
                 r(right - 238., row, 216., 38.),
                 "Enable for this lobby",
-                if ready { Primary } else { Disabled },
+                if blocked.is_none() { Primary } else { Disabled },
+                None,
+                blocked.unwrap_or_default(),
             ) {
                 panel.result(clips.automatic(true, &room.members));
                 panel.confirm = false;
             }
         } else {
             let has_folder = view.folder.is_some();
-            if button(
+            if style::action_hint(
                 ui,
                 r(left, row, 146., 38.),
                 if has_folder {
@@ -153,29 +211,37 @@ impl ClipSync {
                     "Choose folder"
                 },
                 if selecting { Disabled } else { Normal },
+                None,
+                picking.unwrap_or_default(),
             ) {
+                self.ask_auto = false;
                 panel.pick(ui.ctx(), true);
             }
             let mode_label = if view.automatic {
                 "Switch to manual"
             } else {
-                "Automatic…"
+                "Switch to automatic…"
             };
-            if button(
+            let unavailable = if view.automatic {
+                picking
+            } else {
+                picking.or(blocked)
+            };
+            if style::action_hint(
                 ui,
                 r(right - 200., row, 178., 38.),
                 mode_label,
-                if selecting { Disabled } else { Normal },
+                if unavailable.is_some() {
+                    Disabled
+                } else {
+                    Normal
+                },
+                None,
+                unavailable.unwrap_or_default(),
             ) {
                 self.ask_auto = false;
                 if view.automatic {
                     panel.result(clips.automatic(false, &room.members));
-                } else if !armed {
-                    panel.error =
-                        Some("Resume clipping before turning on automatic sharing.".into());
-                } else if names.is_empty() {
-                    panel.error =
-                        Some("Invite a friend first so you can confirm the recipients.".into());
                 } else if !has_folder {
                     self.ask_auto = true;
                     panel.pick(ui.ctx(), true);
@@ -184,83 +250,115 @@ impl ClipSync {
                     panel.confirm = true;
                 }
             }
-            if let Some(folder) = &view.folder {
-                if mini(
+            if has_folder
+                && !selecting
+                && mini(
                     ui,
                     r(left + 151., row, 36., 38.),
                     "Stop watching this folder",
                     Glyph::Close,
-                ) {
-                    panel.result(clips.set_folder(None));
-                }
-                let (fx, fy, fw) = if compact {
-                    (left, row - 28., w - 44.)
-                } else {
-                    (left + 200., row + 19., w - 438.)
-                };
-                clipped(ui, fx, fy, fw, folder.display().to_string());
+                )
+            {
+                panel.result(clips.set_folder(None));
             }
         }
+        if let Some(folder) = &view.folder {
+            let (fx, fy, fw) = if compact {
+                (left, row - 28., w - 44.)
+            } else if confirming {
+                (left + 120., row + 19., w - 402.)
+            } else {
+                (left + 200., row + 19., w - 438.)
+            };
+            folder_path(ui, folder, fx, fy, fw);
+        }
         let y = row + 76.;
-        let height = if compact { 198. } else { 148. };
+        let height = if compact { 172. } else { 148. };
         frame(ui, r(x, y, w, height), PANEL, EDGE);
         let controls = y + height - 60.;
-        let title = if view.sending {
-            "Sending clip…".to_owned()
-        } else if view.queued > 0 {
+        // The queue head is the next clip for review, never the active transfer.
+        let title = if view.queued > 0 {
             format!("Review clip  ·  {} pending", view.queued)
+        } else if view.sending {
+            "Sending clip…".to_owned()
         } else {
             "No clips to review".to_owned()
         };
-        label(ui, left, y + 31., title, strong(17.), FG);
-        let choose = if selecting {
+        let stacked = compact && view.next.is_some();
+        label(
+            ui,
+            left,
+            y + if stacked { 38. } else { 30. },
+            title,
+            strong(17.),
+            FG,
+        );
+        let choose = if panel.picker.as_ref().is_some_and(|(folder, _)| !folder) {
             "Choosing…"
         } else {
             "Choose clip"
         };
-        if style::action(
+        let choose_area = if stacked {
+            r(right - 168., y + 18., 146., 40.)
+        } else {
+            r(left, controls, 146., 40.)
+        };
+        let busy = picking
+            .or(confirming.then_some("Finish reviewing automatic sharing first."))
+            .or(sending);
+        if style::action_hint(
             ui,
-            r(left, controls, 146., 40.),
+            choose_area,
             choose,
-            if selecting || panel.confirm || view.sending {
-                Disabled
-            } else {
-                Normal
-            },
+            if busy.is_some() { Disabled } else { Normal },
             Some(Glyph::Plus),
+            busy.unwrap_or_default(),
         ) {
             panel.pick(ui.ctx(), false);
         }
         if let Some((path, size)) = &view.next {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let cy = y + if stacked { 81. } else { 61. };
             clipped(
                 ui,
                 left,
-                y + 61.,
+                cy,
                 w - 44.,
-                format!("{:.1} MB   ·   {name}", *size as f64 / 1e6),
+                format!("{:.1} MB   ·   {name}", *size as f64 / (1024. * 1024.)),
             );
-            let (ax, ay) = if compact {
-                (left, controls - 48.)
-            } else {
-                (right - 407., controls)
-            };
-            if style::action(ui, r(ax, ay, 110., 40.), "Preview", Text, Some(Glyph::Play)) {
+            ui.interact(
+                r(left, cy - 13., w - 44., 26.),
+                ui.id().with("clip-path"),
+                Sense::hover(),
+            )
+            .on_hover_text(path.display().to_string());
+            let preview_x = if compact { left - 10. } else { right - 407. };
+            if style::action(
+                ui,
+                r(preview_x, controls, 110., 40.),
+                "Preview",
+                Text,
+                Some(Glyph::Play),
+            ) {
                 panel.result(clips::open(path));
-            }
-            if button(ui, r(ax + 115., ay, 115., 40.), "Keep local", Normal) {
-                clips.skip();
-                panel.error = None;
             }
             if button(
                 ui,
-                r(ax + 240., ay, 145., 40.),
+                r(right - 292., controls, 115., 40.),
+                "Keep local",
+                Normal,
+            ) {
+                clips.skip();
+                panel.error = None;
+            }
+            let reason = blocked.or(busy);
+            if style::action_hint(
+                ui,
+                r(right - 167., controls, 145., 40.),
                 "Send to all",
-                if ready && !panel.confirm {
-                    Primary
-                } else {
-                    Disabled
-                },
+                if reason.is_none() { Primary } else { Disabled },
+                None,
+                reason.unwrap_or_default(),
             ) {
                 panel.result(clips.send(&room.members));
             }
@@ -270,33 +368,50 @@ impl ClipSync {
                 left,
                 y + 49.,
                 w - 44.,
-                "MP4, MOV, WebM or MKV up to 512 MB. Export in-app clips first.",
+                if view.sending {
+                    "Keep the lobby open until the transfer finishes."
+                } else {
+                    "MP4, MOV, WebM or MKV up to 512 MB. Export in-app clips first."
+                },
                 SECONDARY,
             );
         }
         let message_height = if let Some(err) = &panel.error {
             paragraph(ui, x, y + height + 13., w, err, ERROR)
-        } else if !view.message.is_empty() {
+        } else if view.sending && view.next.is_some() {
+            paragraph(
+                ui,
+                x,
+                y + height + 13.,
+                w,
+                "Another clip is being sent…",
+                SECONDARY,
+            )
+        } else if !view.message.is_empty() && armed && !view.sending {
             paragraph(ui, x, y + height + 13., w, &view.message, SECONDARY)
         } else {
             0.
         };
-        let fy = (b.bottom() - 76.).max(y + height + 25. + message_height);
-        ui.expand_to_include_rect(r(x, fy, w, 76.));
+        let fy = (b.bottom() - 84.).max(y + height + 25. + message_height);
+        ui.expand_to_include_rect(r(x, fy, w, 84.));
         line(ui, x, right, fy);
         let back = style::action(
             ui,
-            r(x - 10., fy + 16., 158., 42.),
+            r(x - 10., fy + 20., 158., 44.),
             "Back to lobby",
             Text,
             Some(Glyph::Left),
         );
-        paragraph(
+        label(
             ui,
             x + 173.,
-            fy + if compact { 15. } else { 26. },
-            w - 173.,
-            "The host forwards clips to the players listed above.",
+            fy + 42.,
+            if compact {
+                "The host forwards shared clips."
+            } else {
+                "The host forwards clips to the other players."
+            },
+            font(14.),
             QUIET,
         );
         if back || ui.input(|i| i.key_pressed(egui::Key::Escape)) {

@@ -1,6 +1,7 @@
 mod art;
 mod background;
 mod code;
+mod fonts;
 mod picker;
 mod preferences;
 mod room;
@@ -45,7 +46,7 @@ pub struct ClipSync {
     transition: Option<Instant>,
     tray: Option<Tray>,
     settings: Settings,
-    previous: Option<Settings>,
+    previous: Option<preferences::Edit>,
     first_run: bool,
     preferences: preferences::Form,
     ask_auto: bool,
@@ -131,7 +132,45 @@ impl ClipSync {
         }
     }
 
-    fn header(&self, ui: &mut Ui, area: Rect) {
+    fn settings_button(&mut self, ui: &mut Ui, area: Rect) {
+        let right = area.right() - 3. * window::BUTTON;
+        let y = area.center().y;
+        let point = pos2(right - window::SETTINGS_WIDTH / 2., y);
+        let zone = Rect::from_center_size(point, vec2(38., 36.));
+        let active = self.previous.is_some();
+        let hit = ui
+            .interact(zone, Id::new("settings-gear"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Settings  ·  Ctrl+,");
+        hit.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::Button, true, active, "Settings")
+        });
+        let t = tween(ui, hit.id.with("hover"), hit.hovered() || hit.has_focus());
+        let on = tween(ui, hit.id.with("active"), active);
+        let push = press_feedback(ui, &hit);
+        let fill = mix(mix(BASE, SURFACE, on), HOVER, t);
+        ui.painter()
+            .rect_filled(rect(ui, zone), 7, mix(fill, OUTLINE, push));
+        icon(
+            ui,
+            Glyph::Settings,
+            point + vec2(0., push * hair(ui)),
+            21.,
+            mix(mix(SECONDARY, FG, t), ACCENT, on),
+        );
+        focus(ui, zone, hit.has_focus());
+        ui.painter().vline(
+            right - 2.,
+            y - 10. ..=y + 10.,
+            Stroke::new(hair(ui), OUTLINE),
+        );
+        if hit.clicked() || ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Comma))
+        {
+            self.toggle_settings(ui.ctx());
+        }
+    }
+
+    fn header(&mut self, ui: &mut Ui, area: Rect) {
         use egui::ViewportCommand as Cmd;
         let y = area.center().y;
         let end = area.right();
@@ -140,13 +179,18 @@ impl ClipSync {
         icon(ui, Glyph::Mark, pos2(31., y), 27., Color32::WHITE);
         label(ui, 52., y, "ClipSync", strong(18.), FG);
         let side = window::BUTTON;
+        self.settings_button(ui, area);
         let nc = window::caption(ui.ctx());
         for (index, title, glyph) in [
             (3., "Minimize", Glyph::Minus),
             (
                 2.,
                 if maximized { "Restore" } else { "Maximize" },
-                if maximized { Glyph::Copy } else { Glyph::Max },
+                if maximized {
+                    Glyph::Restore
+                } else {
+                    Glyph::Max
+                },
             ),
             (1., "Minimize to system tray", Glyph::Close),
         ] {
@@ -198,7 +242,7 @@ impl ClipSync {
 
     fn go(&mut self, page: Page) {
         self.editing_obs = false;
-        if !matches!(page, Page::Clips | Page::Room) {
+        if self.session.is_none() && !matches!(page, Page::Clips | Page::Room) {
             self.replay = None;
         }
         if page == Page::Choose {
@@ -292,24 +336,31 @@ impl ClipSync {
         if let Some(tray) = &self.tray {
             tray.update("ClipSync");
         }
-        self.go(Page::Home);
+        if let Some(editor) = &mut self.previous {
+            editor.from = Page::Home;
+        } else {
+            self.go(Page::Home);
+        }
     }
     fn events(&mut self) {
         if let Some(tray) = &self.tray {
             tray.poll();
         }
         while let Some(update) = self.session.as_ref().and_then(Session::next_update) {
+            // Keep recorder feedback out of the preferences form while editing.
+            if let Some(edit) = &mut self.previous {
+                std::mem::swap(&mut edit.message, &mut self.message);
+            }
             match update {
                 Update::Joined(hello) => {
-                    self.ask_auto = self.settings.prefer_auto;
+                    self.ask_auto = self.active_profile().prefer_auto;
                     self.room = Some(hello);
-                    self.go(Page::Room);
-                    if let Some(tray) = &self.tray {
-                        tray.update(&format!(
-                            "ClipSync • {} to clip for everyone",
-                            self.settings.group
-                        ));
+                    if let Some(editor) = &mut self.previous {
+                        editor.from = Page::Room;
+                    } else {
+                        self.go(Page::Room);
                     }
+                    self.update_tray();
                 }
                 Update::Room(event) => {
                     if let Some(room) = &mut self.room {
@@ -356,6 +407,9 @@ impl ClipSync {
                     self.leave();
                     self.message = Some((reason.chars().take(148).collect(), true));
                 }
+            }
+            if let Some(edit) = &mut self.previous {
+                std::mem::swap(&mut edit.message, &mut self.message);
             }
         }
     }
@@ -415,12 +469,20 @@ impl ClipSync {
         self.events();
         self.background(ctx);
         self.test_clip(ctx);
+        fonts::support(ctx, &self.settings.player);
+        if let Some(room) = &self.room {
+            for member in &room.members {
+                fonts::support(ctx, &member.name);
+            }
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(BASE))
             .show(ctx, |ui| {
                 let area = ui.max_rect();
                 let top = r(0., 0., area.width(), window::BAR);
                 self.header(ui, top);
+                let modal = self.preferences.discard;
+                self.preferences.capturing = false;
                 let mut viewport = ui.new_child(
                     egui::UiBuilder::new()
                         .id_salt("pages")
@@ -448,7 +510,7 @@ impl ClipSync {
                             Page::Home => 562.,
                             Page::Setup if w < 740. => 686.,
                             Page::Setup => 538.,
-                            Page::Preferences if w < 740. => 656.,
+                            Page::Preferences if w < 780. => 760.,
                             Page::Preferences => 560.,
                             Page::Room if w < 645. => 818.,
                             Page::Room if w < 740. => 764.,
@@ -485,7 +547,29 @@ impl ClipSync {
                             Page::Room => self.room(ui, b),
                             Page::Clips => self.clip_panel(ui, b),
                         });
+                        // Custom controls are laid out explicitly. Tab must also
+                        // reveal controls below the fold on a short display.
+                        if let Some(id) = ctx.memory(|m| m.focused())
+                            && id != Id::new("settings-gear")
+                            && !(1..=3).any(|n| id == Id::new(("caption", n)))
+                            && let Some(hit) = ctx.read_response(id)
+                            && hit.gained_focus()
+                            && hit.layer_id == ui.layer_id()
+                            && !ui.clip_rect().contains_rect(hit.rect)
+                        {
+                            ui.scroll_to_rect(hit.rect.expand(8.), None);
+                        }
                     });
+                if modal {
+                    self.discard_prompt(ctx);
+                }
+                if let Some(session) = &self.session {
+                    session.capture_shortcut(
+                        self.previous.is_some()
+                            && self.preferences.capturing
+                            && ctx.input(|i| i.focused),
+                    );
+                }
                 if page != self.page {
                     ctx.request_repaint();
                 }
@@ -496,6 +580,9 @@ impl eframe::App for ClipSync {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         if ctx.input(|i| i.viewport().minimized == Some(true)) {
             self.events();
+            if let Some(session) = &self.session {
+                session.capture_shortcut(false);
+            }
             self.test_clip(ctx);
             self.background(ctx);
             return;

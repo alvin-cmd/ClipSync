@@ -11,6 +11,7 @@ pub const SECONDARY: Color32 = Color32::from_rgb(177, 181, 190);
 pub const QUIET: Color32 = Color32::from_rgb(151, 155, 165);
 pub const EDGE: Color32 = Color32::from_rgb(48, 50, 54);
 pub const OUTLINE: Color32 = Color32::from_rgb(64, 67, 73);
+pub const INPUT_EDGE: Color32 = Color32::from_rgb(100, 103, 110);
 pub const ACCENT: Color32 = Color32::from_rgb(255, 132, 57);
 pub const GREEN: Color32 = Color32::from_rgb(94, 201, 146);
 pub const ERROR: Color32 = Color32::from_rgb(255, 136, 116);
@@ -83,6 +84,12 @@ pub fn setup(ctx: &Context) {
             0.0
         };
         s.spacing.interact_size.y = 30.;
+        // A short window can hide the next action. Keep a slim scroll thumb
+        // visible without taking space from the page at its layout breakpoint.
+        s.spacing.scroll.floating_width = 4.;
+        s.spacing.scroll.bar_width = 9.;
+        s.spacing.scroll.dormant_handle_opacity = 0.6;
+        s.spacing.scroll.interact_handle_opacity = 0.95;
         s.spacing.tooltip_width = 300.;
         s.spacing.window_margin = Margin::same(10);
         s.interaction.tooltip_delay = 0.38;
@@ -254,7 +261,19 @@ pub enum Kind {
 pub use Kind::*;
 
 pub fn action(ui: &mut Ui, area: Rect, title: &str, kind: Kind, glyph: Option<Glyph>) -> bool {
-    let enabled = kind != Disabled;
+    action_hint(ui, area, title, kind, glyph, "")
+}
+
+/// Use a single hit target for the button and its unavailable-state explanation.
+pub fn action_hint(
+    ui: &mut Ui,
+    area: Rect,
+    title: &str,
+    kind: Kind,
+    glyph: Option<Glyph>,
+    disabled_hint: &str,
+) -> bool {
+    let enabled = kind != Disabled && ui.is_enabled();
     let hit = ui.interact(
         area,
         ui.id().with(("button", title)),
@@ -265,6 +284,13 @@ pub fn action(ui: &mut Ui, area: Rect, title: &str, kind: Kind, glyph: Option<Gl
         },
     );
     hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, title));
+    if !enabled && !disabled_hint.is_empty() {
+        hit.clone()
+            .on_disabled_hover_text(disabled_hint)
+            .on_hover_text(disabled_hint);
+        ui.ctx()
+            .accesskit_node_builder(hit.id, |node| node.set_description(disabled_hint));
+    }
     let hot = tween(ui, hit.id.with("hot"), enabled && hit.hovered());
     let press = press_feedback(ui, &hit);
     let primary = tween(ui, hit.id.with("on"), kind == Primary);
@@ -275,11 +301,9 @@ pub fn action(ui: &mut Ui, area: Rect, title: &str, kind: Kind, glyph: Option<Gl
                 Color32::from_rgb(226, 109, 38),
                 press,
             );
-            (
-                mix(HOVER, active, primary),
-                mix(QUIET, BASE, primary),
-                Color32::TRANSPARENT,
-            )
+            // Never cross-fade light text through a background of equal brightness.
+            let fill = mix(HOVER, active, primary);
+            (fill, action_ink(fill), Color32::TRANSPARENT)
         }
         Normal => (
             mix(mix(SURFACE, HOVER, hot), OUTLINE, press),
@@ -288,9 +312,13 @@ pub fn action(ui: &mut Ui, area: Rect, title: &str, kind: Kind, glyph: Option<Gl
         ),
         Text | Danger => (
             if kind == Danger {
-                mix(Color32::TRANSPARENT, Color32::from_rgb(61, 30, 34), hot)
+                mix(
+                    mix(Color32::TRANSPARENT, Color32::from_rgb(61, 30, 34), hot),
+                    Color32::from_rgb(84, 34, 41),
+                    press,
+                )
             } else {
-                mix(Color32::TRANSPARENT, HOVER, hot)
+                mix(mix(Color32::TRANSPARENT, HOVER, hot), OUTLINE, press)
             },
             if kind == Danger {
                 mix(SECONDARY, Color32::from_rgb(255, 123, 128), hot)
@@ -300,9 +328,14 @@ pub fn action(ui: &mut Ui, area: Rect, title: &str, kind: Kind, glyph: Option<Gl
             Color32::TRANSPARENT,
         ),
     };
-    frame(ui, area, fill, border);
-    if kind == Primary {
-        rim(ui, area, Color32::from_white_alpha(56));
+    if kind == Normal {
+        lift(ui, area, 8);
+    }
+    box_at(ui, area, 8, fill, border);
+    if kind == Normal {
+        rim(ui, area, Color32::from_white_alpha(12));
+    } else if primary > 0. {
+        rim(ui, area, Color32::from_white_alpha((56. * primary) as u8));
     }
     focus(ui, area, hit.has_focus());
     let text = ui.painter().layout_no_wrap(
@@ -348,6 +381,19 @@ pub fn action(ui: &mut Ui, area: Rect, title: &str, kind: Kind, glyph: Option<Gl
     );
     enabled && hit.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
+/// Switch foregrounds at the midpoint in perceived lightness. Near the
+/// neutral endpoint the muted label still identifies a disabled control.
+pub fn action_ink(fill: Color32) -> Color32 {
+    let c = ecolor::Rgba::from(fill);
+    let l = 0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b();
+    if l > 0.179 {
+        Color32::BLACK
+    } else if l < 0.03 {
+        SECONDARY
+    } else {
+        Color32::WHITE
+    }
+}
 pub fn button(ui: &mut Ui, area: Rect, title: &str, kind: Kind) -> bool {
     action(ui, area, title, kind, None)
 }
@@ -371,15 +417,46 @@ pub fn mini(ui: &mut Ui, area: Rect, tip: &str, g: Glyph) -> bool {
     focus(ui, area, hit.has_focus());
     hit.clicked()
 }
-pub fn caps(ui: &Ui, x: f32, y: f32, value: &str) {
-    let mut at = x;
-    for (i, key) in value.split('+').enumerate() {
-        if i > 0 {
-            center(ui, pos2(at + 9., y), "+", font(13.), QUIET);
-            at += 18.;
+/// Keep chords readable in a recorder summary and beside the edit pencil.
+/// Reduce padding before resorting to plain text on very narrow layouts.
+pub fn caps_fit(ui: &Ui, x: f32, y: f32, value: &str, max_width: f32) {
+    let keys: Vec<_> = value
+        .split('+')
+        .map(|key| ui.painter().layout_no_wrap(key.into(), medium(13.), FG))
+        .collect();
+    let gaps = keys.len().saturating_sub(1) as f32;
+    let width = |pad: f32, min: f32| {
+        keys.iter()
+            .map(|g| (g.size().x + pad).max(min))
+            .sum::<f32>()
+    };
+    let (pad, min, gap) = if width(14., 26.) + gaps * 18. <= max_width {
+        (14., 26., 18.)
+    } else if width(8., 21.) + gaps * 13. <= max_width {
+        (8., 21., 13.)
+    } else {
+        let mut job = text::LayoutJob::simple_singleline(value.into(), medium(13.), FG);
+        job.wrap = text::TextWrapping::truncate_at_width(max_width.max(1.));
+        let g = ui.painter().layout_job(job);
+        if g.elided {
+            ui.interact(
+                r(x, y - 12., max_width, 24.),
+                ui.id().with(("key-help", y.to_bits())),
+                Sense::hover(),
+            )
+            .on_hover_text(value);
         }
-        let galley = ui.painter().layout_no_wrap(key.into(), medium(13.), FG);
-        let width = (galley.size().x + 14.).max(26.);
+        ui.painter()
+            .galley(snap(ui, pos2(x, y - g.size().y / 2.)), g, FG);
+        return;
+    };
+    let mut at = x;
+    for (i, galley) in keys.into_iter().enumerate() {
+        if i > 0 {
+            center(ui, pos2(at + gap / 2., y), "+", font(13.), QUIET);
+            at += gap;
+        }
+        let width = (galley.size().x + pad).max(min);
         let cap = r(at, y - 12., width, 24.);
         box_at(ui, cap, 5, HOVER, OUTLINE);
         ui.painter()
@@ -421,7 +498,12 @@ pub fn field(
         resp.request_focus();
     }
     let t = tween(ui, resp.id.with("active"), resp.has_focus());
-    let border = mix(if clicked.hovered() { QUIET } else { OUTLINE }, ACCENT, t);
+    let hover = tween(
+        ui,
+        resp.id.with("hover"),
+        clicked.contains_pointer() && ui.is_enabled(),
+    );
+    let border = mix(mix(INPUT_EDGE, QUIET, hover), ACCENT, t);
     ui.ctx().accesskit_node_builder(resp.id, |node| {
         node.set_label(match id {
             "player" => "Nickname",
@@ -443,6 +525,14 @@ pub fn field(
     );
     resp
 }
+pub fn shortcut_focused(ui: &Ui) -> bool {
+    ui.memory(|m| {
+        ["local", "group"]
+            .iter()
+            .any(|id| m.has_focus(ui.id().with(("field", *id))))
+    })
+}
+
 /// A shortcut stays legible at a glance and can also be typed literally.
 /// Typing the name lets players avoid firing a recorder's global shortcut.
 pub fn shortcut_field(ui: &mut Ui, area: Rect, id: &str, value: &mut String) -> bool {
@@ -517,16 +607,20 @@ pub fn shortcut_field(ui: &mut Ui, area: Rect, id: &str, value: &mut String) -> 
         ui,
         area,
         RECESS,
-        mix(OUTLINE, QUIET, tween(ui, hit.id.with("hover"), hot)),
+        mix(INPUT_EDGE, QUIET, tween(ui, hit.id.with("hover"), hot)),
     );
     let cy = area.center().y;
     let x = area.left() + 11.0;
     if value.is_empty() {
         label(ui, x, cy, "Set shortcut", font(14.0), QUIET);
     } else if let Ok(key) = value.parse::<crate::shortcut::Shortcut>() {
-        caps(ui, x, cy, &key.to_string());
+        caps_fit(ui, x, cy, &key.to_string(), area.width() - 49.);
     } else {
-        label(ui, x, cy, value.as_str(), font(14.), FG);
+        let mut job = text::LayoutJob::simple_singleline(value.clone(), font(14.), FG);
+        job.wrap = text::TextWrapping::truncate_at_width(area.width() - 50.);
+        let text = ui.painter().layout_job(job);
+        ui.painter()
+            .galley(snap(ui, pos2(x, cy - text.size().y / 2.)), text, FG);
     }
     icon(
         ui,
