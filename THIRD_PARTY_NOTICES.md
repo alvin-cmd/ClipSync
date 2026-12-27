@@ -13,7 +13,7 @@ The ClipSync mark is defined in [mark.svg](assets/mark.svg).
 
 ## Replay preview
 
-[Formation](assets/timeline/formation.png) and its [compact version](assets/timeline/formation-compact.png) contain stills from an original flight sequence staged in Godot. Three cameras follow the same formation at seven points in time. The app renders the edge fades and playhead.
+[Formation](assets/timeline/formation.png) and its [compact version](assets/timeline/formation-compact.png) contain stills from an original flight sequence staged in Godot. Three cameras follow the same formation at seven points in time. The app renders the edge fades and playhead. The [README banner](docs/cover.png) and [mobile banner](docs/cover-mobile.png) use frames from the same sequence.
 
 - The aircraft uses the [FlightGear F-16 model and textures](https://github.com/NikolaiVChr/f16/tree/01fbeda944e8630af447296100650b1bec729a9d/Models) © 2023 Erik Hofman and [contributors](https://github.com/NikolaiVChr/f16/blob/01fbeda944e8630af447296100650b1bec729a9d/authors.txt), [GPL 2.0 or later](https://github.com/NikolaiVChr/f16/blob/01fbeda944e8630af447296100650b1bec729a9d/copyright.txt). The scene uses the airframe and engine nozzle with custom lighting and materials.
 - [Qwantani Sunset](https://polyhaven.com/a/qwantani_sunset) by Greg Zaal and Jarod Guest, Poly Haven, CC0.

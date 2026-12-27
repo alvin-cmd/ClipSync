@@ -1,55 +1,82 @@
-# Screens and verification
+# Screenshots and checks
 
-[Back to ClipSync](../README.md) · [Recorder setup](../README.md#recorders) · [Lobby behavior](../README.md#lobbies)
+[ClipSync](../README.md) · [Player guide](README.md) · [Lobbies](#in-a-lobby) · [Clip sharing](#clip-sharing) · [Development](#development)
 
-These are Windows release-mode renders. The capture build starts each screen with sample names, invite codes and lobby membership. The numbers in the images are examples. No active invites, passwords or player recordings appear here.
+These Windows captures use sample data. The invite codes, player names and clips are examples. Open any image at its original resolution.
 
 ## Recorder setup
 
-[![Choose a recorder](recorder-picker.png)](recorder-picker.png)
+<p align="center">
+  <a href="recorder-picker.png"><img src="recorder-picker.png" width="49%" alt="Choose a recorder"></a>
+  <a href="screens/shortcuts.png"><img src="screens/shortcuts.png" width="49%" alt="Match your recorder shortcut and run a test clip"></a>
+</p>
 
-[Compact window](screens/compact.png) · [No recorders detected](screens/no-recorders.png) · [Shortcut settings](screens/shortcuts.png) · [OBS setup](screens/obs.png)
-
-[Sharing setup](screens/sharing-setup.png) · [Automatic sharing setup](screens/automatic.png) · [Settings](screens/settings.png)
-
-## Settings
-
-Open the gear or press `Ctrl+,` to edit your shortcuts. You can keep a lobby open while you make changes. If you have unsaved edits, the back arrow lets you keep editing or discard them.
-
-[Settings in a lobby](screens/config.png) · [Discard changes](screens/discard.png) · [Conflicting shortcuts](screens/badkey.png) · [Conflict in a short window](screens/shortConflict.png)
+[Compact picker](screens/compact.png) · [No recorders](screens/no-recorders.png) · [OBS setup](screens/obs.png) · [Manual sharing](screens/sharing-setup.png) · [Automatic sharing](screens/automatic.png)
 
 ## Create or join
 
-[![The lobby code entry, with six filled segments](screens/play-together.png)](screens/play-together.png)
+<p align="center">
+  <a href="screens/create.png"><img src="screens/create.png" width="49%" alt="Create a lobby"></a>
+  <a href="screens/play-together.png"><img src="screens/play-together.png" width="49%" alt="Join with a six-character code"></a>
+</p>
 
-[Create a lobby](screens/create.png) · [Invalid invite](screens/invalid.png) · [Connecting](screens/loading.png)
+[Invalid invite](screens/invalid.png) · [Connecting](screens/loading.png)
+
+## Settings
+
+<p align="center">
+  <a href="screens/settings.png"><img src="screens/settings.png" width="49%" alt="Settings with editable shortcuts"></a>
+  <a href="screens/discard.png"><img src="screens/discard.png" width="49%" alt="Discard unsaved changes"></a>
+</p>
+
+[In a lobby](screens/config.png) · [Shortcut conflict](screens/badkey.png) · [Short window](screens/shortConflict.png)
 
 ## In a lobby
 
-[![Four players in a lobby with host controls](screens/lobby.png)](screens/lobby.png)
+<p align="center">
+  <a href="screens/lobby.png"><img src="screens/lobby.png" width="49%" alt="Four players from the host’s perspective"></a>
+  <a href="screens/guest.png"><img src="screens/guest.png" width="49%" alt="Four players from a guest’s perspective"></a>
+</p>
 
 | Players | Host | Guest |
 | --- | --- | --- |
-| 1 | [Waiting for friends](screens/waiting.png) | — |
-| 2 | [Host view](screens/two.png) | [Guest view](screens/two-guest.png) |
-| 4 | [Host view](screens/lobby.png) | [Guest view](screens/guest.png) |
+| 1 | [Waiting](screens/waiting.png) | — |
+| 2 | [Host](screens/two.png) | [Guest](screens/two-guest.png) |
+| 4 | [Host](screens/lobby.png) | [Guest](screens/guest.png) |
 | 8 | [Full lobby](screens/eight.png) | [Locked lobby](screens/eight-guest.png) |
 
-[Copied code](screens/copied.png) · [Kick menu](screens/remove.png) · [Paused](screens/paused.png) · [Long names](screens/long-names.png) · [Narrow window](screens/narrow-lobby.png)
+<details>
+<summary>Player controls, recorder status and layout checks</summary>
 
-[Recorder status](screens/hover.png) · [OBS replay status](screens/remote.png) · [Multilingual names](screens/duplicated.png) · [Long name in the kick menu](screens/removeLong.png)
+- [Code copied](screens/copied.png) · [Kick menu](screens/remove.png) · [Paused](screens/paused.png)
+- [Discord running](screens/hover.png) · [OBS ready](screens/remote.png)
+- [Long names](screens/long-names.png) · [Multilingual names](screens/duplicated.png) · [Long kick target](screens/removeLong.png) · [Narrow window](screens/narrow-lobby.png)
+
+</details>
 
 ## Clip sharing
 
-[![Review before sending](screens/review.png)](screens/review.png)
+<p align="center">
+  <a href="screens/review.png"><img src="screens/review.png" width="49%" alt="Review the clip before sending"></a>
+  <a href="screens/auto-share.png"><img src="screens/auto-share.png" width="49%" alt="Confirm recipients for automatic sharing"></a>
+</p>
 
-[Choose a clip or folder](screens/clips.png) · [Automatic sharing confirmation](screens/auto-share.png) · [Narrow window](screens/narrow-review.png)
+[Choose a clip or folder](screens/clips.png) · [Sending](screens/firstclip.png) · [Queue](screens/sending.png) · [Narrow window](screens/narrow-review.png)
 
-[Sending a clip](screens/firstclip.png) · [Sending with more clips pending](screens/sending.png)
+## Development
 
-## What the tests cover
+[Build the Windows app](../README.md#get-started), then run these checks in PowerShell from the repository root.
 
-Run `cargo test --release --locked` on Windows. The default suite disables recorder output, real shortcut registration and public invite publishing.
+```powershell
+cargo fmt --check
+cargo clippy --locked --all-targets `
+  -- -D warnings
+cargo test --release --locked
+```
+
+The default suite uses local peers and a simulated OBS server. It disables recorder output, global shortcut registration and public invite publishing. The ignored `public_invite_round_trip` test publishes a temporary invite and requires internet access.
+
+### What the tests cover
 
 | Area | Coverage |
 | --- | --- |
@@ -57,10 +84,10 @@ Run `cargo test --release --locked` on Windows. The default suite disables recor
 | Save requests | Shortcut conflicts, partial key delivery, canceled requests and a local OBS protocol simulator. The simulator exercises disabled replay, rejected saves, bad replies and timeouts. |
 | Lobbies | Real local peer traffic with in-memory discovery. Tests cover up to eight players, simultaneous requests, recorder status, pause, locking, kicking with a pending request, reused slots, reconnects and host shutdown. |
 | UI | First-run sharing, unsaved edits, saving and canceling settings during a lobby, keyboard selection, invite paste, invalid characters, kick menu, rapid navigation and resizing at five render scales. |
-| Sharing | Three loopback peers exchange synthetic files. Check approval, receiver counts, exact contents, folder matching, overlapping saves and cancellation when the roster changes. |
+| Sharing | Three local peers exchange synthetic files to check approval, receiver counts, exact contents, folder matching, overlapping saves and cancellation when the roster changes. |
 | Storage | Missing and corrupted files, atomic replacement and exclusion of OBS passwords from saved settings. |
 
-## Checks that need a real game
+### Checks that need a real game
 
 1. Enable replay in your recorder and save a clip with its own shortcut. Check the file plays.
 2. Run **Test clip** with the game in focus. Verify the recording folder again.
@@ -71,4 +98,4 @@ Run `cargo test --release --locked` on Windows. The default suite disables recor
 
 With Discord open and Clips disabled, check for amber **App running**, even after sending a shortcut. In OBS, toggle Replay Buffer and check for **Ready** and **Clipping disabled**. Disconnect the WebSocket server and check that green clears. The recorder controls file creation, clip length and game compatibility.
 
-[Gameplay asset credits](../THIRD_PARTY_NOTICES.md#replay-preview)
+[Back to ClipSync](../README.md) · [Gameplay asset credits](../THIRD_PARTY_NOTICES.md#replay-preview)

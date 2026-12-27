@@ -1,11 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="109" height="36" viewBox="0 0 109 36" color="#f5f5f6">
+<svg xmlns="http://www.w3.org/2000/svg" width="132" height="36" viewBox="0 0 132 36" color="#f5f5f6">
   <title>Lobbies</title>
-  <rect x=".5" y=".5" width="108" height="35" rx="4" fill="#222225" stroke="#49494c"/>
-  <g transform="translate(14 9) scale(.75)" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+  <rect x=".5" y=".5" width="131" height="35" rx="6" fill="#202124" stroke="#414348"/>
+  <g transform="translate(27 9) scale(.75)" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
     <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-  <path d="M16 3.128a4 4 0 0 1 0 7.744" />
-  <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
-  <circle cx="9" cy="7" r="4" />
+    <path d="M16 3.128a4 4 0 0 1 0 7.744" />
+    <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+    <circle cx="9" cy="7" r="4" />
   </g>
-  <text x="40" y="23" fill="currentColor" font-family="Segoe UI,Arial,sans-serif" font-size="14" font-weight="600">Lobbies</text>
+  <text x="52" y="23" fill="currentColor" font-family="Segoe UI,Arial,sans-serif" font-size="14" font-weight="600">Lobbies</text>
 </svg>
