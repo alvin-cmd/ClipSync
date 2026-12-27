@@ -2,7 +2,7 @@
 
 [ClipSync](../README.md) · [Player guide](README.md) · [Lobbies](#in-a-lobby) · [Clip sharing](#clip-sharing) · [Development](#development)
 
-These Windows captures use sample data. The invite codes, player names and clips are examples. Open any image at its original resolution.
+These Windows captures use sample data. The invite codes, player names and clips are examples. Open any image at its original resolution. These images predate the final kick-and-lock wording and OBS-only automatic sharing rules. See the [engineering audit](engineering-audit.md) for what changed, test results and remaining release checks.
 
 ## Recorder setup
 
@@ -84,8 +84,19 @@ The default suite uses local peers and a simulated OBS server. It disables recor
 | Save requests | Shortcut conflicts, partial key delivery, canceled requests and a local OBS protocol simulator. The simulator exercises disabled replay, rejected saves, bad replies and timeouts. |
 | Lobbies | Real local peer traffic with in-memory discovery. Tests cover up to eight players, simultaneous requests, recorder status, pause, locking, kicking with a pending request, reused slots, reconnects and host shutdown. |
 | UI | First-run sharing, unsaved edits, saving and canceling settings during a lobby, keyboard selection, invite paste, invalid characters, kick menu, rapid navigation and resizing at five render scales. |
-| Sharing | Three local peers exchange synthetic files to check approval, receiver counts, exact contents, folder matching, overlapping saves and cancellation when the roster changes. |
+| Sharing | Three and eight local peers exchange synthetic files. Check approval, receiver counts, exact contents, overlapping saves, missing receipts, pause and roster changes. |
 | Storage | Missing and corrupted files, atomic replacement and exclusion of OBS passwords from saved settings. |
+
+### Additional local tests
+
+The eight-process test starts seven additional local test clients. The large transfer test writes roughly 1.5 GiB across three temporary directories. The conflict test briefly registers Ctrl+Alt+Shift+F24. The crash test force-closes its own test child and waits for the connection timeout. None of these commands publishes an invite. Running **all** ignored tests would also run a public discovery test.
+
+```powershell
+cargo test --release --locked --bin clipsync eight_processes_agree -- --ignored --nocapture
+cargo test --release --locked --bin clipsync maximum_size_forwarding -- --ignored --nocapture
+cargo test --release --locked --bin clipsync hotkey_conflict_and_release -- --ignored
+cargo test --release --locked --test availability force_closed_host_times_out -- --ignored --nocapture
+```
 
 ### Checks that need a real game
 

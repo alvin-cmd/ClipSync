@@ -30,7 +30,7 @@ Players can use different recorders in the same lobby. Enable replay in your app
 >
 > **App running** means ClipSync found the process. A successful keypress alone cannot confirm a recording. Only OBS reports **Ready** or **Clipping disabled** through its replay buffer.
 
-Choose shortcuts that won’t trigger other actions in the foreground app. Pause ClipSync before switching to a sensitive window.
+Windows can also deliver the recorder shortcut to the foreground app. Avoid bindings used by your game or editor. Pause ClipSync before switching to sensitive windows. Held keys, changing focus or running the game with different privileges can prevent a save. Choose a group shortcut other than F12, which Windows reserves for debugging.
 
 **Installed** means the app is closed. **Not detected** means ClipSync found neither the app nor a running process. If the OBS connection drops, the status returns to **App running** while OBS stays open.
 
@@ -38,16 +38,17 @@ Choose shortcuts that won’t trigger other actions in the foreground app. Pause
 
 [![A four-player lobby with the host’s controls](screens/lobby.png)](screens/lobby.png)
 
-**Hosting.** Enter your nickname, choose **Create lobby** and click the orange code to copy it. Send it privately. Once everyone joins, **Lock lobby** blocks new connections. Unlock it to let someone reconnect.
+**Hosting.** Enter your nickname, choose **Create lobby** and click the orange code to copy it. Send it privately. Once everyone joins, **Lock lobby** blocks new admissions and reconnects through both the short code and full invite. Existing players stay connected.
 
 **Joining.** Paste the six-character code or full invite into the [code boxes](screens/play-together.png) and press <kbd>Enter</kbd>. Everyone needs a compatible lobby version.
 
-**Playing.** Anyone can press <kbd>F9</kbd> or their own group shortcut. The host accepts one request every three seconds, including simultaneous presses. Each recorder keeps its own replay duration and audio. Network latency can shift the timing slightly.
+**Playing.** Anyone can press <kbd>F9</kbd> or their own group shortcut. The host accepts one request every three seconds, including simultaneous presses. Each eligible PC attempts one local save. Network latency, busy recorders, permissions and replay settings affect timing and success. If a reply times out, check your recorder before retrying. An in-flight request may still arrive.
 
 - The crown marks the host. A green dot means the player is connected. Hover over a [recorder logo](screens/hover.png) for that player’s reported status.
-- **Pause** skips requests on your PC and suspends transfers. Resume when you’re ready.
-- Hosts can open a guest’s three-dot menu and check the name on the [kick button](screens/remove.png). Kicking closes that connection and rejects further requests from it. Someone with a new identity and the invite can join an unlocked lobby.
+- **Pause** skips local clip requests and stops transfers. A paused host still coordinates the other players. After resuming, approve automatic sharing again if you want it.
+- **Kick and lock** is in the host’s three-dot menu beside a guest. Check the name on the [kick button](screens/remove.png). This removes the selected guest, bans that peer identity for the lobby and locks both invite formats. ClipSync uses temporary identities. **Unlock lobby** allows anyone with the invite and a fresh identity to join, including a removed player. End the lobby to replace a leaked invite.
 - **Leave lobby** disconnects a guest. **End lobby** disconnects everyone. Each new lobby gets a fresh invite.
+- **Connection lost** can take about 30 seconds to appear after a crash. Sleep or resume ends the local session. Rejoin manually if the host is still there. If the host left or went to sleep, create a new lobby.
 
 ## Sharing
 
@@ -57,15 +58,17 @@ Choose shortcuts that won’t trigger other actions in the foreground app. Pause
 
 **Manual** is the default. Open **Clips** or select the **Sharing** row in your lobby. Use **Choose clip** to pick a video, or **Choose folder** to watch the recorder’s output folder. Export clips from in-app libraries first.
 
-**Preview** opens the video in your usual player. **Send to all** sends it to the listed recipients. **Keep local** removes the item from the queue and leaves the original on your PC.
+**Preview** opens the video in your usual player. **Send to all** sends it to the listed recipients. **Keep local** removes the item from the queue and leaves the original on your PC. Choosing a file manually takes priority over an unfinished folder lookup. The queue holds up to eight clips, including an active transfer.
 
 ### Share automatically
 
+**Automatic sharing requires OBS.** Shortcut-based recorders cannot confirm a specific file, so review those clips manually. The preference in Settings only controls whether you’re prompted for approval.
+
 1. Select **Switch to automatic…** and choose a folder reserved for game clips.
 2. [Check the recipients](screens/auto-share.png) and select **Enable for this lobby**. Matching new clips include their audio.
-3. Select **Switch to manual** to stop. ClipSync also stops sending automatically when you pause, leave, switch folders or the player list changes. Your saved preference stays in Settings.
+3. Select **Switch to manual** to stop. Selecting **Manual** in Settings and saving also revokes active approval. A player joining or leaving, pausing, leaving the lobby or changing the recorder, OBS endpoint or folder turns automatic sharing off.
 
-After a save request, ClipSync looks for one finished video in the selected folder for up to 12 seconds. It skips nested folders and ambiguous matches. ClipSync cannot tell which app created a file, so keep unrelated recordings out of that folder.
+After a save request, ClipSync looks for one new, finished video in the selected folder for up to 12 seconds. It skips nested folders and ambiguous matches. Automatic sends also require an acknowledged OBS save and a matching OBS file notification. OBS notifications lack a request ID. Use a dedicated folder and avoid concurrent saves from other tools.
 
 ### Receive clips
 
@@ -76,6 +79,8 @@ After a save request, ClipSync looks for one finished video in the selected fold
 **Only join people you trust.** Every lobby member can trigger a local save. Guests connect to the host, and a direct connection can reveal each side’s public IP. Members see names, peer IDs, recorder choices and reported statuses.
 
 The host receives an approved clip and forwards it to the other players. ClipSync uses [Shortroom](../vendor/README.md) and [iroh](https://docs.rs/iroh/1.7.0/iroh/) for lobby discovery, encrypted connections and control messages. It checks for a direct path before sending each chunk. A path change can reroute data already in flight.
+
+Trust the host with your videos and delivery counts. Upload progress counts locally queued bytes. Delivery counts reflect receipts. Pausing, leaving or changing the roster can stop a transfer, but copies already delivered cannot be recalled. Files never open automatically. Only play files from people you trust.
 
 ClipSync stores your nickname, recorder, shortcuts, sharing preference, optional folder and OBS port in `%LOCALAPPDATA%\ClipSync\settings.json`. Your shortcuts and folder path stay on your PC. The OBS password stays in memory for the session. A video can contain identifying metadata, and Windows clipboard history may retain an invite.
 
@@ -113,10 +118,12 @@ Lobby requests can travel through a relay. Sending a video needs a direct connec
 
 Open [Settings](screens/config.png) with the gear beside Minimize or press `Ctrl+,`. Click a shortcut to edit it. Save without leaving the lobby. The back arrow prompts you to keep editing or discard unsaved changes.
 
-Click **×** to keep ClipSync running in the tray. Click the tray icon to reopen it, or right-click for **Show menu** and **Exit**. Choose **Don’t show again** to hide the tray reminder.
+Click **×** to keep ClipSync running in the tray. Click the tray icon to reopen it, or right-click for **Show menu** and **Exit**. Choose **Don’t show again** to hide the tray reminder. Run one copy per Windows profile and session.
 
 ## Updates and removal
 
 ClipSync is portable. Exit from the tray and replace `clipsync.exe` with a newer build to update. To uninstall, delete the executable. Check your inbox before removing `%LOCALAPPDATA%\ClipSync`. Your recorder keeps the original files in its own folder.
+
+Windows may retain the notification registration under `HKCU\Software\Classes\AppUserModelId\ClipSync.Desktop`.
 
 [Back to ClipSync](../README.md) · [Screenshots and checks](verification.md)
