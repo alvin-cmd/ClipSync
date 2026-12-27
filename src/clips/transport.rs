@@ -1,9 +1,10 @@
 //! Dedicated low-priority QUIC streams. File data never enters the control
 //! message queue. The host forwards only to the roster the sender approved.
-use super::{Clip, Clips, files};
+use super::{Clip, Clips, files, incoming::Inbox};
 use crate::lobby::Lobby;
 use anyhow::{Context, Result, ensure};
-use iroh::endpoint::Connection;
+use futures_util::FutureExt;
+use iroh::endpoint::{Connection, SendStream};
 use serde::{Deserialize, Serialize};
 use shortroom::{HOST_SLOT, Member};
 use std::path::PathBuf;
@@ -16,8 +17,9 @@ use tokio::{
     time::timeout,
 };
 
-const BLOCK: usize = 32 * 1024;
+const BLOCK: usize = 128 * 1024;
 const IDLE: Duration = Duration::from_secs(15);
+const TRANSFER: Duration = Duration::from_secs(600);
 const HEADER: usize = 1024;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -41,17 +43,47 @@ struct Network {
     peers: Vec<(u8, Connection)>,
     players: Vec<(u8, String)>,
     clips: Clips,
+    lobby: Weak<Lobby>,
     epoch: u64,
-    inbox: Arc<PathBuf>,
-    budget: Arc<tokio::sync::Semaphore>,
+    paused: bool,
+    outgoing: Option<u64>,
+    inbox: Option<Arc<Inbox>>,
+}
+
+// Dropping a QUIC send stream normally finishes it. An aborted transfer
+// instead needs a reset, even if its last body write just completed.
+struct Upload {
+    stream: SendStream,
+    finished: bool,
+}
+
+impl Drop for Upload {
+    fn drop(&mut self) {
+        if !self.finished {
+            let _ = self.stream.reset(1u32.into());
+        }
+    }
 }
 
 impl Network {
+    fn current(&self) -> bool {
+        !self.paused
+            && self.clips.power.current()
+            && self.epoch == self.clips.epoch.load(Ordering::Acquire)
+            && self
+                .lobby
+                .upgrade()
+                .is_some_and(|room| room.matches_audience(&self.players))
+    }
+
     fn check(&self, conn: &Connection) -> Result<()> {
-        ensure!(
-            self.epoch == self.clips.epoch.load(Ordering::Acquire),
-            "Lobby changed."
-        );
+        ensure!(self.current(), "Lobby changed.");
+        if let Some(id) = self.outgoing {
+            ensure!(
+                self.clips.inner.lock().unwrap().sending(id),
+                "Sharing canceled."
+            );
+        }
         // A relay can keep room messages working when UDP fails. Never
         // start a file on that path or keep queuing chunks after migration.
         ensure!(
@@ -76,28 +108,54 @@ impl Network {
 
     async fn send(&self, conn: &Connection, offer: &Offer, clip: &Clip) -> Result<usize> {
         self.check(conn)?;
-        let mut file = File::open(&clip.path).await?;
-        let (mut out, mut ack) = timeout(IDLE, conn.open_bi()).await??;
-        out.set_priority(-10)?;
+        let mut file = File::from_std(clip.reader()?);
+        let (stream, mut ack) = timeout(IDLE, conn.open_bi()).await??;
+        let mut out = Upload {
+            stream,
+            finished: false,
+        };
+        out.stream.set_priority(-10)?;
         let data = serde_json::to_vec(offer)?;
         ensure!(data.len() <= HEADER);
-        out.write_all(&(data.len() as u16).to_be_bytes()).await?;
-        out.write_all(&data).await?;
+        self.check(conn)?;
+        timeout(
+            IDLE,
+            out.stream.write_all(&(data.len() as u16).to_be_bytes()),
+        )
+        .await??;
+        timeout(IDLE, out.stream.write_all(&data)).await??;
         let mut ok = [0];
         timeout(IDLE, ack.read_exact(&mut ok)).await??;
         ensure!(ok == [1], "Receiver declined.");
-        let mut buffer = vec![0; BLOCK];
-        let mut remaining = offer.size;
-        while remaining != 0 {
-            let n = remaining.min(BLOCK as u64) as usize;
-            file.read_exact(&mut buffer[..n]).await?;
+        timeout(TRANSFER, async {
+            let mut buffer = vec![0; BLOCK];
+            let mut remaining = offer.size;
+            while remaining != 0 {
+                let n = remaining.min(BLOCK as u64) as usize;
+                file.read_exact(&mut buffer[..n]).await?;
+                self.check(conn)?;
+                timeout(IDLE, out.stream.write_all(&buffer[..n])).await??;
+                if let Some(id) = self.outgoing {
+                    self.clips
+                        .progress(id, n as u64, offer.size * self.peers.len() as u64);
+                }
+                remaining -= n as u64;
+            }
             self.check(conn)?;
-            timeout(IDLE, out.write_all(&buffer[..n])).await??;
-            remaining -= n as u64;
-        }
-        out.finish()?;
-        // A guest waits for the host to finish distributing the file.
-        let receipt = timeout(Duration::from_secs(600), ack.read_to_end(1)).await??;
+            out.stream.finish()?;
+            out.finished = true;
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+        // A leaf only needs to commit its own copy. A guest must give the
+        // host time to offer, forward and collect receipts before timing out.
+        // Otherwise one silent leaf can suppress every successful delivery.
+        let receipt_wait = if self.me == HOST_SLOT {
+            IDLE
+        } else {
+            TRANSFER + IDLE * 6
+        };
+        let receipt = timeout(receipt_wait, ack.read_to_end(1)).await??;
         ensure!(receipt.len() == 1 && receipt[0] > 0);
         let max = if self.me == HOST_SLOT {
             1
@@ -108,20 +166,28 @@ impl Network {
         Ok(usize::from(receipt[0]))
     }
 
-    fn validate(&self, source: u8, offer: &Offer) -> Result<()> {
+    fn validate(&self, source: u8, offer: &Offer) -> Result<&'static str> {
         ensure!(offer.players == self.players && offer.from != self.me);
         ensure!(self.players.iter().any(|(slot, _)| *slot == offer.from));
-        ensure!(source == HOST_SLOT || source == offer.from);
+        // A guest has exactly one trusted forwarder. Host connections must
+        // always identify their own guest slot, never a different author.
+        ensure!(if self.me == HOST_SLOT {
+            source == offer.from
+        } else {
+            source == HOST_SLOT
+        });
         ensure!((12..=files::MAX_BYTES).contains(&offer.size));
-        ensure!(matches!(offer.ext.as_str(), "mp4" | "webm" | "mov" | "mkv"));
-        Ok(())
+        ["mp4", "webm", "mov", "mkv"]
+            .into_iter()
+            .find(|&ext| ext == offer.ext)
+            .context("Unsupported video type.")
     }
 
     async fn receive(
         &self,
         source: u8,
         conn: &Connection,
-        (mut ack, mut input): (iroh::endpoint::SendStream, iroh::endpoint::RecvStream),
+        (mut ack, mut input): (SendStream, iroh::endpoint::RecvStream),
     ) -> Result<()> {
         self.check(conn)?;
         let mut n = [0; 2];
@@ -131,48 +197,43 @@ impl Network {
         let mut data = vec![0; size];
         timeout(IDLE, input.read_exact(&mut data)).await??;
         let offer: Offer = serde_json::from_slice(&data)?;
-        self.validate(source, &offer)?;
-        // Charge at least 8 MiB per file so many tiny sends cannot flood the inbox.
-        let units = offer.size.div_ceil(1024 * 1024).max(8);
-        let reserve = self.budget.clone().try_acquire_many_owned(units as u32)?;
-        let temp = tempfile::Builder::new()
-            .prefix("incoming-")
-            .suffix(".part")
-            .tempfile_in(self.inbox.as_ref())?;
-        let (temp, path) = temp.into_parts();
-        let mut file = File::from_std(temp);
-        let mut buffer = vec![0; BLOCK];
-        let mut remaining = offer.size;
-        ack.write_all(&[1]).await?;
-        while remaining != 0 {
-            let n = remaining.min(BLOCK as u64) as usize;
-            timeout(IDLE, input.read_exact(&mut buffer[..n])).await??;
-            self.check(conn)?;
-            if remaining == offer.size {
-                ensure!(files::valid_container(&offer.ext, buffer[..12].try_into()?));
-            }
-            file.write_all(&buffer[..n]).await?;
-            remaining -= n as u64;
-        }
-        ensure!(timeout(IDLE, input.read_to_end(0)).await??.is_empty());
-        file.flush().await?;
-        drop(file);
+        let ext = self.validate(source, &offer)?;
+        let inbox = self.inbox.as_ref().context("Inbox unavailable.")?.clone();
+        let pending =
+            tokio::task::spawn_blocking(move || inbox.begin(offer.from, offer.size, ext)).await??;
+        let mut file = pending.writer()?;
         self.check(conn)?;
-        // The sender never chooses a local path, extension outside our
-        // allowlist, or an overwrite target. Incomplete files delete on drop.
-        let suffix = path
-            .file_stem()
-            .context("missing local filename")?
-            .to_string_lossy();
-        let final_path = self.inbox.join(format!(
-            "player-{}-{}.{}",
-            offer.from,
-            suffix.trim_start_matches("incoming-"),
-            offer.ext
-        ));
-        path.persist_noclobber(&final_path)?;
-        reserve.forget();
-        self.clips.update(|q| {
+        timeout(IDLE, ack.write_all(&[1])).await??;
+        timeout(TRANSFER, async {
+            let mut buffer = vec![0; BLOCK];
+            let mut remaining = offer.size;
+            while remaining != 0 {
+                let n = remaining.min(BLOCK as u64) as usize;
+                timeout(IDLE, input.read_exact(&mut buffer[..n])).await??;
+                self.check(conn)?;
+                if remaining == offer.size {
+                    ensure!(files::valid_container(
+                        ext,
+                        buffer[..12].try_into()?,
+                        offer.size
+                    ));
+                }
+                file.write_all(&buffer[..n]).await?;
+                remaining -= n as u64;
+            }
+            ensure!(timeout(IDLE, input.read_to_end(0)).await??.is_empty());
+            file.flush().await?;
+            file.sync_all().await?;
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+        drop(file);
+        // Keep publication and the received counter inside the same lock as
+        // pause/leave/roster changes. No awaiting while holding this lock.
+        let clip = {
+            let mut q = self.clips.inner.lock().unwrap();
+            self.check(conn)?;
+            let clip = pending.commit()?;
             q.view.received += 1;
             let sender = q
                 .members
@@ -180,18 +241,30 @@ impl Network {
                 .find(|p| p.slot == offer.from)
                 .map_or("a player", |p| &p.name);
             q.view.message = format!("Received a clip from {sender}.");
-        });
+            clip
+        };
+        self.clips.ctx.request_repaint();
         let mut count = 1;
         if self.me == HOST_SLOT && self.peers.len() > 1 {
-            let clip = Clip::open(final_path)?;
-            count += self.deliver(&offer, &clip).await;
+            // The sender may withdraw while waiting for a receipt.
+            count += tokio::select! {
+                biased;
+                _ = ack.stopped() => return Ok(()),
+                n = self.deliver(&offer, &clip) => n,
+            };
         }
-        ack.write_all(&[count as u8]).await?;
+        timeout(IDLE, ack.write_all(&[count as u8])).await??;
         ack.finish()?;
         Ok(())
     }
 
-    async fn listen(self, slot: u8, conn: Connection) {
+    async fn listen(self, slot: u8, conn: Connection, drain: bool) {
+        // Pause/resume can race with the runtime or coalesce into one wake.
+        // Discard streams already queued at resume. Ordinary joins and roster
+        // changes must still accept an offer sent before this listener starts.
+        if drain {
+            while let Some(Ok(_)) = conn.accept_bi().now_or_never() {}
+        }
         // A host can simultaneously forward one perspective per player.
         // Don't make the next sender wait for the previous video to finish.
         let limit = if self.me == HOST_SLOT {
@@ -204,6 +277,12 @@ impl Network {
             tokio::select! {
                 stream = conn.accept_bi(), if active.len() < limit => {
                     let Ok(stream) = stream else { break; };
+                    if self.paused {
+                        // No task, filesystem work or failure backoff for a
+                        // declined offer. Keep draining immediately.
+                        drop(stream);
+                        continue;
+                    }
                     let net = self.clone();
                     let peer = conn.clone();
                     active.spawn(async move { net.receive(slot, &peer, stream).await });
@@ -211,7 +290,11 @@ impl Network {
                 result = active.join_next(), if !active.is_empty() => {
                     if !matches!(result, Some(Ok(Ok(())))) {
                         if self.epoch != self.clips.epoch.load(Ordering::Acquire) { break; }
-                        self.clips.note("Transfer interrupted. Check the direct connection and inbox space.");
+                        self.clips.update(|q| {
+                            if self.epoch == self.clips.epoch.load(Ordering::Acquire) {
+                                q.view.message = "Transfer interrupted. Check the direct connection and inbox space.".into();
+                            }
+                        });
                         tokio::time::sleep(Duration::from_millis(300)).await;
                     }
                 }
@@ -219,7 +302,8 @@ impl Network {
         }
     }
 
-    async fn share(self, clip: Clip) {
+    async fn share(mut self, mut clip: Clip) {
+        self.outgoing = Some(clip.id);
         let offer = Offer {
             from: self.me,
             players: self.players.clone(),
@@ -229,17 +313,21 @@ impl Network {
         let count = self.deliver(&offer, &clip).await;
         let expected = self.players.len() - 1;
         self.clips.update(|q| {
-            if self.epoch != self.clips.epoch.load(Ordering::Acquire) {
+            if !q.sending(clip.id) || self.epoch != self.clips.epoch.load(Ordering::Acquire) {
                 return;
             }
-            q.view.sending = false;
-            q.view.message = if count == expected {
+            q.active = None;
+            q.upload = None;
+            q.view.progress = None;
+            q.view.last_delivery = if count == expected {
                 format!("Delivered to {count} of {expected} players.")
-            } else if count == 0 {
-                q.pending.push_front(clip);
-                "Delivery unconfirmed. Check the direct connection or try again.".into()
+            } else if count == 0 && q.pending.len() < super::QUEUE_LIMIT {
+                // Appending preserves the clip already displayed for review.
+                clip.refresh_id();
+                q.pending.push_back(clip);
+                "Delivery unconfirmed. Check with the players before retrying to avoid duplicate copies.".into()
             } else {
-                format!("Delivered to {count} of {expected} players. A connection failed.")
+                format!("Confirmed by {count} of {expected} players. Sending again may create duplicates.")
             };
         });
     }
@@ -249,30 +337,18 @@ pub(super) async fn run(clips: Clips, lobby: Weak<Lobby>) {
     #[cfg(test)]
     let tmp = tempfile::tempdir().unwrap();
     #[cfg(test)]
-    let inbox = tmp.path().to_path_buf();
+    let inbox = Some(tmp.path().to_path_buf());
     #[cfg(not(test))]
-    let inbox = match files::inbox() {
-        Ok(p) => p,
-        Err(_) => {
-            clips.note("Cannot access the clips inbox.");
-            return;
-        }
-    };
+    let inbox = files::inbox().ok();
     serve(clips, lobby, inbox).await;
 }
 
-pub(super) async fn serve(clips: Clips, lobby: Weak<Lobby>, inbox: PathBuf) {
-    let inbox = Arc::new(inbox);
-    let used = std::fs::read_dir(inbox.as_ref())
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|f| f.metadata().ok())
-        .map(|m| m.len().div_ceil(1024 * 1024).max(8))
-        .sum::<u64>();
-    let budget = Arc::new(tokio::sync::Semaphore::new(
-        (4096u64.saturating_sub(used)).min(2048) as usize,
-    ));
+pub(super) async fn serve(clips: Clips, lobby: Weak<Lobby>, inbox: Option<PathBuf>) {
+    // An inaccessible inbox must not strand the outgoing queue.
+    let inbox = inbox.map(|path| Arc::new(Inbox::new(path)));
+    if inbox.is_none() {
+        clips.update(|q| q.view.message = "Cannot receive clips. Check the inbox folder.".into());
+    }
     let mut running = JoinSet::new();
     let mut network: Option<Network> = None;
     loop {
@@ -288,7 +364,7 @@ pub(super) async fn serve(clips: Clips, lobby: Weak<Lobby>, inbox: PathBuf) {
         if network.as_ref().is_none_or(|n| n.epoch != epoch) {
             running.abort_all();
             network = None;
-            if q.paused || q.members.len() < 2 {
+            if q.members.len() < 2 {
                 continue;
             }
             let Some(room) = lobby.upgrade() else {
@@ -312,18 +388,21 @@ pub(super) async fn serve(clips: Clips, lobby: Weak<Lobby>, inbox: PathBuf) {
                 players,
                 clips: clips.clone(),
                 epoch,
+                lobby: lobby.clone(),
+                paused: q.paused,
+                outgoing: None,
                 inbox: inbox.clone(),
-                budget: budget.clone(),
             };
+            let drain = std::mem::take(&mut q.drain_on_resume);
             for (slot, conn) in &net.peers {
-                running.spawn(net.clone().listen(*slot, conn.clone()));
+                running.spawn(net.clone().listen(*slot, conn.clone(), drain));
             }
             network = Some(net);
         }
         if let Some(clip) = q.outgoing.take()
             && let Some(net) = &network
         {
-            running.spawn(net.clone().share(clip));
+            q.upload = Some(running.spawn(net.clone().share(clip)));
         }
     }
 }

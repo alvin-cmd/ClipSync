@@ -1,5 +1,6 @@
 //! The approval queue belongs to one lobby. Nothing here persists in settings.
 mod files;
+mod incoming;
 #[cfg(test)]
 mod tests;
 mod transport;
@@ -15,21 +16,34 @@ use std::sync::{
     Arc, Mutex, Weak,
     atomic::{AtomicU64, Ordering},
 };
-use std::time::SystemTime;
-use tokio::sync::Notify;
+use std::time::{Duration, Instant, SystemTime};
+use tokio::{sync::Notify, task::AbortHandle};
 
-pub(crate) use files::check_folder;
+pub(crate) use files::{check_folder, local_path, pin_folder};
 pub use files::{choose, inbox, open};
+
+const QUEUE_LIMIT: usize = 8;
 
 #[derive(Default, Clone)]
 pub struct View {
     pub folder: Option<PathBuf>,
     pub automatic: bool,
-    pub next: Option<(PathBuf, u64)>,
+    pub next: Option<(PathBuf, u64, u64)>,
     pub queued: usize,
     pub received: usize,
     pub sending: bool,
+    /// Bytes queued locally and the total for this PC's direct connections.
+    pub progress: Option<(u64, u64)>,
+    /// Upload results stay visible through inbox traffic and review actions.
+    pub last_delivery: String,
     pub message: String,
+}
+
+#[derive(Clone, Copy)]
+struct Approval {
+    id: u64,
+    identity: files::FileId,
+    automatic: bool,
 }
 
 #[derive(Default)]
@@ -37,15 +51,20 @@ struct Queue {
     view: View,
     pending: VecDeque<Clip>,
     outgoing: Option<Clip>,
+    active: Option<Approval>,
+    upload: Option<AbortHandle>,
+    last_progress: Option<Instant>,
     members: Vec<Member>,
     watching: bool,
     paused: bool,
+    drain_on_resume: bool,
     closed: bool,
     generation: u64,
 }
 
 #[derive(Default, Clone)]
 pub struct Clips {
+    power: crate::window::PowerEpoch,
     inner: Arc<Mutex<Queue>>,
     epoch: Arc<AtomicU64>,
     wake: Arc<Notify>,
@@ -83,8 +102,9 @@ impl Clips {
     pub fn view(&self) -> View {
         let q = self.inner.lock().unwrap();
         View {
-            next: q.pending.front().map(|c| (c.path.clone(), c.size)),
+            next: q.pending.front().map(|c| (c.path.clone(), c.size, c.id)),
             queued: q.pending.len(),
+            sending: q.active.is_some(),
             ..q.view.clone()
         }
     }
@@ -94,30 +114,42 @@ impl Clips {
         self.ctx.request_repaint();
     }
 
-    fn note(&self, text: impl Into<String>) {
-        self.update(|q| q.view.message = text.into());
+    fn progress(&self, id: u64, sent: u64, total: u64) {
+        let mut q = self.inner.lock().unwrap();
+        if !q.sending(id) {
+            return;
+        }
+        let done = {
+            let (done, _) = q.view.progress.get_or_insert((0, total));
+            *done += sent;
+            *done == total
+        };
+        if done
+            || q.last_progress
+                .is_none_or(|t| t.elapsed() >= Duration::from_millis(100))
+        {
+            q.last_progress = Some(Instant::now());
+            drop(q);
+            self.ctx.request_repaint();
+        }
     }
 
     fn invalidate(&self, q: &mut Queue) {
         self.epoch.fetch_add(1, Ordering::AcqRel);
-        q.generation += 1;
-        q.view.automatic = false;
-        q.watching = false;
-        q.outgoing = None;
-        q.view.sending = false;
+        q.stop_sharing();
         self.wake.notify_one();
     }
 
     pub fn roster(&self, members: &[Member]) {
         self.update(|q| {
-            if q.members != members {
-                if q.view.automatic || q.view.sending {
-                    q.view.message =
-                        "Players changed. Review the recipients before sending again.".into();
-                }
-                self.invalidate(q);
-                q.members = members.to_vec();
+            // A leave and rejoin may already have restored the old snapshot.
+            // Each membership event ends the previous approval.
+            if q.view.automatic || q.active.is_some() || !q.pending.is_empty() {
+                q.view.message =
+                    "Players changed. Review the recipients before sending again.".into();
             }
+            self.invalidate(q);
+            q.members = members.to_vec();
         });
     }
 
@@ -126,6 +158,9 @@ impl Clips {
             if q.paused != paused {
                 self.invalidate(q);
                 q.paused = paused;
+                // Remember a resume even if both notifications coalesce
+                // before the transfer worker gets its next timeslice.
+                q.drain_on_resume = !paused && q.members.len() > 1;
                 q.view.message = if paused {
                     "Sharing paused."
                 } else {
@@ -154,10 +189,8 @@ impl Clips {
 
     pub(crate) fn replace_folder(&self, folder: Option<PathBuf>) {
         self.update(|q| {
-            q.generation += 1;
-            q.watching = false;
+            q.stop_sharing();
             q.view.folder = folder;
-            q.view.automatic = false;
             q.view.message.clear();
         });
     }
@@ -166,13 +199,21 @@ impl Clips {
         let mut q = self.inner.lock().unwrap();
         if enabled {
             ensure!(
-                !q.paused && !q.closed && q.view.folder.is_some(),
+                self.power.current() && !q.paused && !q.closed && q.view.folder.is_some(),
                 "Choose a recorder folder first."
             );
             ensure!(
                 q.members == recipients && recipients.len() > 1,
                 "Check the player list first."
             );
+        } else if q.active.is_some_and(|approval| approval.automatic) {
+            q.stop_sharing();
+        } else if q.view.automatic {
+            // Invalidate prior matches without canceling a manual send.
+            q.generation += 1;
+            q.watching = false;
+        } else {
+            return Ok(());
         }
         q.view.automatic = enabled;
         q.view.message.clear();
@@ -182,13 +223,14 @@ impl Clips {
     pub fn capture(&self) -> Option<Capture> {
         let mut q = self.inner.lock().unwrap();
         let folder = q.view.folder.clone()?;
-        if q.paused || q.closed || q.members.len() < 2 {
+        if !self.power.current() || q.paused || q.closed || q.members.len() < 2 {
             return None;
         }
         if q.watching {
             q.generation += 1;
             q.watching = false;
             q.view.message = "Two requests overlapped. Choose the correct file manually.".into();
+            drop(q);
             self.ctx.request_repaint();
             return None;
         }
@@ -201,86 +243,169 @@ impl Clips {
         })
     }
 
-    pub fn after_save(&self, capture: Capture, sent: bool) {
+    pub fn after_save(&self, capture: Capture, sent: bool, confirmed: Option<PathBuf>) {
         let this = self.clone();
-        if !sent {
+        let generation = capture.generation;
+        if !sent || !self.power.current() || self.inner.lock().unwrap().generation != generation {
             self.update(|q| {
-                if q.generation == capture.generation {
+                if q.generation == generation {
                     q.watching = false;
                 }
             });
             return;
         }
-        let generation = capture.generation;
         let result = std::thread::Builder::new()
             .name("new-replay".into())
             .spawn(move || {
-                let found = files::wait_for_replay(&capture, || {
-                    this.inner.lock().unwrap().generation == generation
+                let found = files::wait_for_replay(&capture, confirmed.as_deref(), || {
+                    this.power.current() && this.inner.lock().unwrap().generation == generation
                 });
                 this.update(|q| {
-                    if q.generation != generation {
+                    if !this.power.current() || q.generation != generation {
                         return;
                     }
                     q.watching = false;
+                    // A shortcut confirms only that input was sent. Even a single
+                    // fresh file could have been written by an unrelated app.
                     match found {
-                        Ok(clip) if capture.automatic && q.view.automatic && !q.view.sending => {
-                            q.outgoing = Some(clip);
-                            q.view.sending = true;
+                        // The player may have selected this recording while
+                        // the folder watcher was still checking it.
+                        Ok(clip) if q.contains(&clip) => {}
+                        Ok(clip)
+                            if confirmed.is_some()
+                                && capture.automatic
+                                && q.view.automatic
+                                && q.active.is_none() =>
+                        {
+                            q.start_send(clip, true);
                             this.wake.notify_one();
                         }
-                        Ok(clip) => q.enqueue(clip),
+                        Ok(clip) => {
+                            if let Err(e) = q.enqueue(clip) {
+                                q.view.message = e.to_string();
+                            }
+                        }
                         Err(e) => q.view.message = e.to_string(),
                     }
                 });
             });
         if result.is_err() {
             self.update(|q| {
-                q.watching = false;
-                q.view.message = "Couldn’t monitor this folder. Choose a clip manually.".into();
+                if q.generation == generation {
+                    q.watching = false;
+                    q.view.message = "Couldn’t monitor this folder. Choose a clip manually.".into();
+                }
             });
         }
     }
 
     pub fn add(&self, path: PathBuf) -> Result<()> {
         let clip = Clip::open(path)?;
-        self.update(|q| q.enqueue(clip));
+        let mut q = self.inner.lock().unwrap();
+        q.enqueue(clip)?;
+        // A manual selection takes precedence over a still-unresolved match.
+        // Otherwise Keep local (or a completed send) could empty the queue
+        // just before the same recording was automatically sent.
+        if q.watching {
+            q.watching = false;
+            q.generation += 1;
+        }
         Ok(())
     }
 
-    pub fn skip(&self) {
-        self.update(|q| {
-            q.pending.pop_front();
-            q.view.message = "Kept on this PC.".into();
-        });
+    pub fn preview(&self, id: u64) -> Result<()> {
+        let clip = self.inner.lock().unwrap().review(id)?.clone();
+        clip.preview()
     }
 
-    pub fn send(&self, recipients: &[Member]) -> Result<()> {
+    pub fn skip(&self, id: u64) -> Result<()> {
+        let mut q = self.inner.lock().unwrap();
+        q.review(id)?;
+        q.pending.pop_front();
+        q.view.message = "Kept on this PC.".into();
+        Ok(())
+    }
+
+    pub fn send(&self, recipients: &[Member], id: u64) -> Result<()> {
         let mut q = self.inner.lock().unwrap();
         ensure!(
-            !q.paused && !q.closed && !q.view.sending,
+            self.power.current() && !q.paused && !q.closed && q.active.is_none(),
             "Sharing isn’t available right now."
         );
         ensure!(
             q.members == recipients && recipients.len() > 1,
             "The player list changed. Review it again."
         );
-        ensure!(!q.pending.is_empty(), "Choose a clip first.");
-        q.outgoing = q.pending.pop_front();
-        q.view.sending = true;
-        q.view.message.clear();
+        q.review(id)?;
+        let clip = q.pending.pop_front().unwrap();
+        q.start_send(clip, false);
         self.wake.notify_one();
         Ok(())
     }
 }
 
 impl Queue {
-    fn enqueue(&mut self, clip: Clip) {
-        if self.pending.len() >= 8 {
-            self.view.message = "Review your queued clips, then choose the file manually.".into();
-        } else {
-            self.pending.push_back(clip);
-            self.view.message.clear();
+    fn sending(&self, id: u64) -> bool {
+        self.active.is_some_and(|approval| approval.id == id)
+    }
+
+    fn stop_sharing(&mut self) {
+        self.generation += 1;
+        self.watching = false;
+        self.view.automatic = false;
+        self.view.progress = None;
+        if self.active.take().is_some() {
+            self.view.last_delivery =
+                "Transfer canceled. Copies already delivered can’t be recalled.".into();
         }
+        self.outgoing = None;
+        // A click that began before a pause, settings change or rapid
+        // leave/rejoin must not complete against the newly active roster.
+        for clip in &mut self.pending {
+            clip.refresh_id();
+        }
+        if let Some(upload) = self.upload.take() {
+            upload.abort();
+        }
+    }
+
+    fn start_send(&mut self, clip: Clip, automatic: bool) {
+        self.active = Some(Approval {
+            id: clip.id,
+            identity: clip.identity,
+            automatic,
+        });
+        self.view.last_delivery.clear();
+        self.view.progress = None;
+        self.last_progress = None;
+        self.outgoing = Some(clip);
+        self.view.message.clear();
+    }
+
+    fn review(&self, id: u64) -> Result<&Clip> {
+        self.pending
+            .front()
+            .filter(|clip| clip.id == id)
+            .ok_or_else(|| anyhow::anyhow!("The queue changed. Review the current clip first."))
+    }
+
+    fn contains(&self, clip: &Clip) -> bool {
+        self.active.is_some_and(|a| a.identity == clip.identity)
+            || self.pending.iter().any(|c| c.identity == clip.identity)
+    }
+
+    fn enqueue(&mut self, clip: Clip) -> Result<()> {
+        ensure!(!self.closed, "This lobby has closed.");
+        ensure!(
+            !self.contains(&clip),
+            "This clip is already queued or being sent."
+        );
+        ensure!(
+            self.pending.len() + usize::from(self.active.is_some()) < QUEUE_LIMIT,
+            "Review your queued clips, then choose the file manually."
+        );
+        self.pending.push_back(clip);
+        self.view.message.clear();
+        Ok(())
     }
 }

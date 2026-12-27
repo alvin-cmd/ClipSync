@@ -1,8 +1,8 @@
 use super::*;
 use crate::clips::{self, Clips};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-type Pick = mpsc::Receiver<Result<Option<PathBuf>>>;
+type Pick = mpsc::Receiver<Result<()>>;
 
 #[derive(Default)]
 pub(super) struct Panel {
@@ -12,11 +12,16 @@ pub(super) struct Panel {
 }
 
 impl Panel {
-    fn pick(&mut self, ctx: &Context, folder: bool) {
+    fn pick(&mut self, ctx: &Context, clips: &Clips, folder: bool) {
         self.error = None;
+        let clips = clips.clone();
         self.picker = Some((
             folder,
-            background::background(ctx, move || clips::choose(folder)),
+            background::background(ctx, move || match clips::choose(folder)? {
+                Some(path) if folder => clips.set_folder(Some(path)),
+                Some(path) => clips.add(path),
+                None => Ok(()),
+            }),
         ));
     }
 
@@ -24,8 +29,8 @@ impl Panel {
         self.error = result.err().map(|e| e.to_string());
     }
 
-    fn poll(&mut self, clips: &Clips) {
-        let Some((folder, task)) = &self.picker else {
+    fn poll(&mut self) {
+        let Some((_, task)) = &self.picker else {
             return;
         };
         let res = match task.try_recv() {
@@ -33,10 +38,7 @@ impl Panel {
             Err(mpsc::TryRecvError::Disconnected) => {
                 Err(anyhow::anyhow!("Couldn’t open the file picker."))
             }
-            Ok(Ok(Some(path))) if *folder => clips.set_folder(Some(path)),
-            Ok(Ok(Some(path))) => clips.add(path),
-            Ok(Ok(None)) => Ok(()),
-            Ok(Err(e)) => Err(e),
+            Ok(result) => result,
         };
         self.result(res);
         self.picker = None;
@@ -100,10 +102,17 @@ impl ClipSync {
             .unwrap_or_default();
         let armed = self.session.as_ref().is_some_and(Session::armed);
         let panel = &mut self.sharing;
-        panel.poll(&clips);
+        panel.poll();
         let view = clips.view();
         let selecting = panel.picker.is_some();
-        if self.ask_auto && view.folder.is_some() && room.members.len() > 1 && armed && !selecting {
+        let can_auto = self.settings.recorder == Some(Recorder::Obs);
+        if can_auto
+            && self.ask_auto
+            && view.folder.is_some()
+            && room.members.len() > 1
+            && armed
+            && !selecting
+        {
             panel.confirm = true;
             self.ask_auto = false;
         }
@@ -111,10 +120,18 @@ impl ClipSync {
             .members
             .iter()
             .filter(|p| p.slot != room.me)
-            .map(|p| p.name.as_str())
+            .map(|p| format!("#{} {}", p.slot, p.name))
             .collect::<Vec<_>>()
             .join(", ");
         let picking = selecting.then_some("Finish choosing a file or folder first.");
+        // A release on a different file or roster is not the press the
+        // player made. Include authenticated peers in consent widget IDs.
+        let audience_id = room
+            .members
+            .iter()
+            .fold(egui::Id::new("recipients"), |id, m| {
+                id.with((m.slot, &m.peer))
+            });
         let sending = view
             .sending
             .then_some("Wait for the current transfer to finish.");
@@ -148,7 +165,7 @@ impl ClipSync {
         let audience = if names.is_empty() {
             "Waiting for friends to join.".into()
         } else {
-            format!("Recipients  ·  {names}")
+            format!("Recipients ({})  ·  {names}", room.members.len() - 1)
         };
         // All recipients must stay visible, even with seven long names.
         let names_height = paragraph(ui, x, top + 30., w, &audience, SECONDARY);
@@ -174,11 +191,13 @@ impl ClipSync {
             if view.automatic { ACCENT } else { FG },
         );
         let help = if panel.confirm {
-            "Any new video saved to this folder after a request could be sent to these players. Use a dedicated clips folder."
+            "Send new replays reported by OBS in this folder, including audio, to these players. Use a dedicated folder."
         } else if !armed {
             "Resume clipping in the lobby to send or receive clips."
         } else if view.automatic {
             "New clips go to these players. Automatic sharing stops if you pause or the player list changes."
+        } else if !can_auto {
+            "Shortcuts can’t confirm which file was saved. Review each clip before sending. Automatic sharing requires OBS."
         } else if view.folder.is_some() {
             "Review new clips from this folder before sharing them."
         } else {
@@ -191,14 +210,23 @@ impl ClipSync {
             if button(ui, r(left, row, 98., 38.), "Cancel", Normal) {
                 panel.confirm = false;
             }
-            if style::action_hint(
-                ui,
-                r(right - 238., row, 216., 38.),
-                "Enable for this lobby",
-                if blocked.is_none() { Primary } else { Disabled },
-                None,
-                blocked.unwrap_or_default(),
-            ) {
+            let enable = ui
+                .push_id((audience_id, &view.folder), |ui| {
+                    style::action_hint(
+                        ui,
+                        r(right - 238., row, 216., 38.),
+                        "Enable for this lobby",
+                        if blocked.is_none() && can_auto && !selecting && view.folder.is_some() {
+                            Primary
+                        } else {
+                            Disabled
+                        },
+                        None,
+                        blocked.unwrap_or_default(),
+                    )
+                })
+                .inner;
+            if enable {
                 panel.result(clips.automatic(true, &room.members));
                 panel.confirm = false;
             }
@@ -217,7 +245,7 @@ impl ClipSync {
                 picking.unwrap_or_default(),
             ) {
                 self.ask_auto = false;
-                panel.pick(ui.ctx(), true);
+                panel.pick(ui.ctx(), &clips, true);
             }
             let mode_label = if view.automatic {
                 "Switch to manual"
@@ -226,6 +254,8 @@ impl ClipSync {
             };
             let unavailable = if view.automatic {
                 picking
+            } else if !can_auto {
+                Some("Automatic sharing requires OBS.")
             } else {
                 picking.or(blocked)
             };
@@ -246,7 +276,7 @@ impl ClipSync {
                     panel.result(clips.automatic(false, &room.members));
                 } else if !has_folder {
                     self.ask_auto = true;
-                    panel.pick(ui.ctx(), true);
+                    panel.pick(ui.ctx(), &clips, true);
                 } else {
                     panel.error = None;
                     panel.confirm = true;
@@ -316,9 +346,9 @@ impl ClipSync {
             Some(Glyph::Plus),
             busy.unwrap_or_default(),
         ) {
-            panel.pick(ui.ctx(), false);
+            panel.pick(ui.ctx(), &clips, false);
         }
-        if let Some((path, size)) = &view.next {
+        if let Some((path, size, id)) = &view.next {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             let cy = y + if stacked { 81. } else { 61. };
             clipped(
@@ -326,7 +356,7 @@ impl ClipSync {
                 left,
                 cy,
                 w - 44.,
-                format!("{:.1} MB   ·   {name}", *size as f64 / (1024. * 1024.)),
+                format!("{:.1} MiB   ·   {name}", *size as f64 / (1024. * 1024.)),
             );
             ui.interact(
                 r(left, cy - 13., w - 44., 26.),
@@ -335,35 +365,36 @@ impl ClipSync {
             )
             .on_hover_text(path.display().to_string());
             let preview_x = if compact { left - 10. } else { right - 407. };
-            if style::action(
-                ui,
-                r(preview_x, controls, 110., 40.),
-                "Preview",
-                Text,
-                Some(Glyph::Play),
-            ) {
-                panel.result(clips::open(path));
-            }
-            if button(
-                ui,
-                r(right - 292., controls, 115., 40.),
-                "Keep local",
-                Normal,
-            ) {
-                clips.skip();
-                panel.error = None;
-            }
-            let reason = blocked.or(busy);
-            if style::action_hint(
-                ui,
-                r(right - 167., controls, 145., 40.),
-                "Send to all",
-                if reason.is_none() { Primary } else { Disabled },
-                None,
-                reason.unwrap_or_default(),
-            ) {
-                panel.result(clips.send(&room.members));
-            }
+            ui.push_id((audience_id, id), |ui| {
+                if style::action(
+                    ui,
+                    r(preview_x, controls, 110., 40.),
+                    "Preview",
+                    Text,
+                    Some(Glyph::Play),
+                ) {
+                    panel.result(clips.preview(*id));
+                }
+                if button(
+                    ui,
+                    r(right - 292., controls, 115., 40.),
+                    "Keep local",
+                    Normal,
+                ) {
+                    panel.result(clips.skip(*id));
+                }
+                let reason = blocked.or(busy);
+                if style::action_hint(
+                    ui,
+                    r(right - 167., controls, 145., 40.),
+                    "Send to all",
+                    if reason.is_none() { Primary } else { Disabled },
+                    None,
+                    reason.unwrap_or_default(),
+                ) {
+                    panel.result(clips.send(&room.members, *id));
+                }
+            });
         } else {
             paragraph(
                 ui,
@@ -373,13 +404,20 @@ impl ClipSync {
                 if view.sending {
                     "Keep the lobby open until the transfer finishes."
                 } else {
-                    "MP4, MOV, WebM or MKV up to 512 MB. Export in-app clips first."
+                    "MP4, MOV, WebM or MKV up to 512 MiB. Export in-app clips first."
                 },
                 SECONDARY,
             );
         }
         let message_height = if let Some(err) = &panel.error {
             paragraph(ui, x, y + height + 13., w, err, ERROR)
+        } else if let Some((bytes, total)) = view.progress {
+            let status = if bytes >= total {
+                "Upload queued. Waiting for delivery confirmation…".into()
+            } else {
+                format!("Uploading… {}%", 100 * bytes / total)
+            };
+            paragraph(ui, x, y + height + 13., w, &status, SECONDARY)
         } else if view.sending && view.next.is_some() {
             paragraph(
                 ui,
@@ -393,6 +431,24 @@ impl ClipSync {
             paragraph(ui, x, y + height + 13., w, &view.message, SECONDARY)
         } else {
             0.
+        };
+        let message_height = if view.last_delivery.is_empty() {
+            message_height
+        } else {
+            let offset = if message_height > 0. {
+                message_height + 5.
+            } else {
+                0.
+            };
+            offset
+                + paragraph(
+                    ui,
+                    x,
+                    y + height + 13. + offset,
+                    w,
+                    &view.last_delivery,
+                    SECONDARY,
+                )
         };
         let fy = (b.bottom() - 84.).max(y + height + 25. + message_height);
         ui.expand_to_include_rect(r(x, fy, w, 84.));

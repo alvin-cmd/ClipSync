@@ -54,12 +54,14 @@ pub(super) fn background<T: Send + 'static>(
 ) -> mpsc::Receiver<T> {
     let (tx, rx) = mpsc::channel();
     let ctx = ctx.clone();
-    thread::spawn(move || {
-        let result = task();
-        if tx.send(result).is_ok() {
-            ctx.request_repaint();
-        }
-    });
+    let _ = thread::Builder::new()
+        .name("ui-task".into())
+        .spawn(move || {
+            let result = task();
+            if tx.send(result).is_ok() {
+                ctx.request_repaint();
+            }
+        });
     rx
 }
 
@@ -131,13 +133,33 @@ impl Discovery {
 }
 
 impl ClipSync {
+    // A custom hotkey has no associated process or readiness probe. Keep
+    // discovery available in the picker and for a live non-custom route.
+    fn needs_detection(&self) -> bool {
+        self.page == Page::Choose
+            || self.settings.recorder != Some(Recorder::Other)
+            || (self.session.is_some() && self.active_profile().recorder != Some(Recorder::Other))
+    }
+
     pub(super) fn save_settings(&mut self, ctx: &Context) {
         let profile = self.settings.clone();
         self.saving = Some(
             if let (Some(s), Some(edit)) = (&self.session, &self.previous) {
-                background(ctx, s.save_changes(&edit.original, profile))
+                background(
+                    ctx,
+                    s.save_changes(&edit.original, profile, self.preferences.stop_auto),
+                )
             } else {
-                background(ctx, move || profile.save())
+                let changed = self
+                    .previous
+                    .as_ref()
+                    .is_none_or(|edit| edit.original.clip_folder != profile.clip_folder);
+                background(ctx, move || {
+                    if changed && let Some(path) = &profile.clip_folder {
+                        crate::clips::check_folder(path)?;
+                    }
+                    profile.save()
+                })
             },
         );
     }
@@ -149,7 +171,8 @@ impl ClipSync {
         ) && ctx.input(|i| i.focused && i.viewport().minimized != Some(true));
         // Keep reporting status while the game has focus or ClipSync is in the tray.
         let active = active || self.session.is_some();
-        if let Some(found) = self.discovery.poll(ctx, active) {
+        let scan = active && self.needs_detection();
+        if let Some(found) = self.discovery.poll(ctx, scan) {
             self.detected = found;
             if self.page == Page::Choose
                 && self.previous.is_none()
@@ -202,6 +225,23 @@ impl ClipSync {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_custom_key_needs_no_periodic_process_enumeration() {
+        let ctx = Context::default();
+        let mut settings = Settings::default();
+        settings.select(Recorder::Other);
+        settings.key = "F8".into();
+        let mut app = ClipSync::init(&ctx, settings, [Status::Missing; 6]);
+        for page in [Page::Room, Page::Clips, Page::Home] {
+            app.page = page;
+            assert!(!app.needs_detection());
+        }
+        app.page = Page::Choose;
+        assert!(app.needs_detection());
+        app.page = Page::Room;
+        app.settings.select(Recorder::Obs);
+        assert!(app.needs_detection());
+    }
     #[test]
     fn failed_refresh_keeps_the_last_snapshot_and_user_choice() {
         let ctx = Context::default();

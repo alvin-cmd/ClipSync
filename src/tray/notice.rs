@@ -92,7 +92,12 @@ impl Drop for Tip {
     fn drop(&mut self) {
         let _ = self.send.send(Command::Stop);
         if let Some(task) = self.worker.take() {
-            let _ = task.join();
+            // The Windows notification service can stall during logoff.
+            // Give the worker time to hide the toast but don't strand Exit.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
+            while !task.is_finished() && std::time::Instant::now() < deadline {
+                thread::sleep(std::time::Duration::from_millis(5));
+            }
         }
     }
 }
@@ -110,7 +115,13 @@ impl Drop for Banner {
 
 fn graphic(path: &Path, svg: &str, scale: u32) -> Result<()> {
     use resvg::{tiny_skia, usvg};
-    if path.is_file() {
+    if let Ok(info) = fs::symlink_metadata(path) {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        anyhow::ensure!(
+            info.is_file() && info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+            "Invalid tray artwork path."
+        );
         return Ok(());
     }
     let tree = usvg::Tree::from_str(svg, &usvg::Options::default())?;
@@ -127,20 +138,19 @@ fn graphic(path: &Path, svg: &str, scale: u32) -> Result<()> {
         let rgba = p.demultiply();
         *out = image::Rgba([rgba.red(), rgba.green(), rgba.blue(), rgba.alpha()]);
     }
-    pixels.save(path)?;
+    let mut temp = tempfile::NamedTempFile::new_in(path.parent().context("Tray folder")?)?;
+    pixels.write_to(temp.as_file_mut(), image::ImageFormat::Png)?;
+    temp.persist_noclobber(path)?;
     Ok(())
 }
 
 fn artwork(dir: &Path) -> Result<(PathBuf, PathBuf)> {
-    fs::create_dir_all(dir)?;
     let icon = dir.join("mark.png");
     let guide = dir.join("tray-guide-v1.png");
     let mark = include_str!("../../assets/mark.svg");
     graphic(&icon, mark, 1)?;
-    if !guide.exists() {
-        let source = include_str!("../../assets/tray-guide.svg").replace("<!-- mark -->", mark);
-        graphic(&guide, &source, 3)?;
-    }
+    let source = include_str!("../../assets/tray-guide.svg").replace("<!-- mark -->", mark);
+    graphic(&guide, &source, 3)?;
     Ok((icon, guide))
 }
 
@@ -175,7 +185,10 @@ fn activate(action: &str, dir: &Path) -> bool {
     match action {
         "open" => true,
         "mute" => {
-            let _ = fs::write(dir.join(OPT_OUT), []);
+            if let Ok(_guard) = crate::clips::pin_folder(dir) {
+                // Never truncate an existing file or follow a replaced link.
+                let _ = fs::File::create_new(dir.join(OPT_OUT));
+            }
             false
         }
         _ => false,
@@ -184,7 +197,14 @@ fn activate(action: &str, dir: &Path) -> bool {
 
 impl Banner {
     fn show(dir: &Path, restore: mpsc::Sender<()>, ctx: egui::Context) -> Result<Option<Self>> {
-        if dir.join(OPT_OUT).exists() {
+        let _parent = crate::clips::pin_folder(dir.parent().context("Missing app data")?)?;
+        if let Err(e) = fs::create_dir(dir)
+            && e.kind() != std::io::ErrorKind::AlreadyExists
+        {
+            return Err(e.into());
+        }
+        let _dir = crate::clips::pin_folder(dir)?;
+        if fs::symlink_metadata(dir.join(OPT_OUT)).is_ok() {
             return Ok(None);
         }
         let (icon, guide) = artwork(dir)?;
@@ -241,6 +261,9 @@ mod tests {
         assert!(!dir.path().join(OPT_OUT).exists());
         assert!(!activate("mute", dir.path()));
         assert!(dir.path().join(OPT_OUT).exists());
+        fs::write(dir.path().join(OPT_OUT), b"existing")?;
+        assert!(!activate("mute", dir.path()));
+        assert_eq!(fs::read(dir.path().join(OPT_OUT))?, b"existing");
         assert!(Banner::show(dir.path(), mpsc::channel().0, egui::Context::default())?.is_none());
         Ok(())
     }

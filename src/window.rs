@@ -4,6 +4,7 @@ use anyhow::{Result, bail};
 use eframe::egui;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::Cell;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::{Dwm::*, Gdi::ScreenToClient},
@@ -20,6 +21,30 @@ pub const BAR: f32 = 52.0;
 pub const BUTTON: f32 = 48.0;
 pub const SETTINGS_WIDTH: f32 = 64.;
 const ID: usize = 0x4353;
+
+// A resume can be delivered before the UI draws another frame. Invalidate
+// queued input, pending connections and recorder work in the native callback.
+static POWER: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(Clone, Copy)]
+pub(crate) struct PowerEpoch(usize);
+
+impl Default for PowerEpoch {
+    fn default() -> Self {
+        Self(POWER.load(Ordering::Acquire))
+    }
+}
+
+impl PowerEpoch {
+    #[cfg(test)]
+    pub(crate) fn stale() -> Self {
+        Self(Self::default().0.wrapping_sub(1))
+    }
+
+    pub(crate) fn current(self) -> bool {
+        self.0 == POWER.load(Ordering::Acquire)
+    }
+}
 
 pub fn motion_enabled() -> bool {
     let mut enabled = 1_i32;
@@ -166,6 +191,13 @@ unsafe extern "system" fn proc(
         let hook = &*(data as *const Hook);
         let state = hook.state.get();
         match msg {
+            WM_POWERBROADCAST if matches!(w as u32, PBT_APMSUSPEND | PBT_APMRESUMEAUTOMATIC) => {
+                POWER.fetch_add(1, Ordering::AcqRel);
+                hook.ctx.request_repaint();
+            }
+            WM_ENDSESSION if w != 0 => {
+                POWER.fetch_add(1, Ordering::AcqRel);
+            }
             WM_SETTINGCHANGE => {
                 let animate = motion_enabled();
                 hook.ctx

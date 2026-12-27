@@ -1,5 +1,8 @@
 use super::*;
 use shortroom::{MemoryStore, Relay};
+use std::collections::BTreeMap;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::LazyLock;
 use std::thread;
 
 #[test]
@@ -71,18 +74,44 @@ fn public_invite_round_trip() -> Result<()> {
 
 // Keep UI tests on this computer. The explicitly ignored network smoke
 // test above is the only test that can publish an invite.
-pub(super) fn local_discovery(
-    node: &Node,
-    host: bool,
-) -> (&'static dyn code::ShortStore, Vec<std::net::SocketAddr>) {
-    use std::sync::{LazyLock, Mutex};
+pub(super) fn local_discovery() -> &'static dyn code::ShortStore {
     static STORE: LazyLock<MemoryStore> = LazyLock::new(MemoryStore::default);
-    static ADDRS: Mutex<Vec<std::net::SocketAddr>> = Mutex::new(Vec::new());
-    let mut addrs = ADDRS.lock().unwrap();
-    if host {
-        *addrs = node.direct_addrs();
-    }
-    (&*STORE, addrs.clone())
+    &*STORE
+}
+
+static ADDRESSES: Mutex<BTreeMap<shortroom::PeerId, Vec<SocketAddr>>> = Mutex::new(BTreeMap::new());
+
+fn loopback(node: &Node) -> Vec<SocketAddr> {
+    until(|| !node.direct_addrs().is_empty());
+    let mut addresses: Vec<_> = node
+        .direct_addrs()
+        .into_iter()
+        .map(|addr| match addr {
+            SocketAddr::V4(_) => SocketAddr::from((Ipv4Addr::LOCALHOST, addr.port())),
+            SocketAddr::V6(_) => SocketAddr::from((Ipv6Addr::LOCALHOST, addr.port())),
+        })
+        .collect();
+    addresses.sort_unstable();
+    addresses.dedup();
+    addresses
+}
+
+pub(super) fn register_host(node: &Node) {
+    let addrs = loopback(node);
+    ADDRESSES.lock().unwrap().insert(node.id(), addrs);
+}
+
+pub(super) fn unregister_host(room: &RoomCode) {
+    ADDRESSES.lock().unwrap().remove(&room.host);
+}
+
+pub(super) fn addresses(room: &RoomCode) -> Result<Vec<SocketAddr>> {
+    ADDRESSES
+        .lock()
+        .unwrap()
+        .get(&room.host)
+        .cloned()
+        .context("Lobby offline")
 }
 
 pub(crate) fn local_node() -> Node {
@@ -100,6 +129,127 @@ fn offline(link: Link) -> Lobby {
     }
 }
 
+// Exercise eight distinct Windows processes, QUIC runtimes and peer identities.
+// The parent supplies a private test invite via stdin, never the command line.
+#[test]
+#[ignore = "Starts seven additional local test processes"]
+fn eight_processes_agree_on_lock_save_unlock_and_end() -> Result<()> {
+    use std::io::Write;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    const CHILD: &str = "CLIPSYNC_LOOPBACK_GUEST";
+    let node = local_node();
+    let limit = Duration::from_secs(25);
+    if let Ok(index) = std::env::var(CHILD) {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        let (addr, invite) = line
+            .trim()
+            .split_once(' ')
+            .context("test host unavailable")?;
+        let addr: SocketAddr = addr.parse()?;
+        ensure!(addr.ip().is_loopback());
+        let guest = node.join(
+            &RoomCode::decode(invite)?,
+            &Hello::new(compat(), format!("Guest{index}")),
+            &JoinOptions {
+                addrs: vec![addr],
+                timeout: limit,
+            },
+        )?;
+        let client = offline(Link::Guest(guest));
+        let mut eight = client.members().len() == 8;
+        let mut events = Vec::new();
+        let end = Instant::now() + limit;
+        while Instant::now() < end {
+            match client.next_event(|| true) {
+                Ok(Some(Event::Members(m))) => eight |= m.len() == 8,
+                Ok(Some(Event::Locked(true))) if eight => events.push("lock"),
+                Ok(Some(Event::Save(HOST_SLOT))) => events.push("save"),
+                Ok(Some(Event::Locked(false))) => {
+                    events.push("unlock");
+                    // Report completion using a normal request in the host's
+                    // cooldown. It must not result in a second group save.
+                    ensure!(matches!(client.action(Action::Clip)?, Some(Event::Busy)));
+                }
+                Ok(None) => {}
+                Err(_) if !client.is_live() => {
+                    ensure!(events == ["lock", "save", "unlock"]);
+                    ensure!(client.action(Action::Clip).is_err());
+                    return Ok(());
+                }
+                _ => bail!("Unexpected event sequence on guest {index}."),
+            }
+        }
+        bail!("Test host did not end the lobby.");
+    }
+
+    let host = open_host(&node)?;
+    let target = loopback(&node)
+        .into_iter()
+        .find(SocketAddr::is_ipv4)
+        .context("No IPv4 endpoint")?;
+    let mut children = Vec::new();
+    for i in 1..8 {
+        let mut child = Command::new(std::env::current_exe()?)
+            .args([
+                "--ignored",
+                "--exact",
+                "lobby::tests::eight_processes_agree_on_lock_save_unlock_and_end",
+                "--nocapture",
+            ])
+            .env(CHILD, i.to_string())
+            .creation_flags(0x0800_0000)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()?;
+        writeln!(
+            child.stdin.take().unwrap(),
+            "{target} {}",
+            host.code().encode()
+        )?;
+        children.push(child);
+    }
+    let end = Instant::now() + limit;
+    while host.roster().len() < 8 {
+        ensure!(Instant::now() < end, "Guests did not converge");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let room = offline(Link::Host(host));
+    ensure!(matches!(
+        room.action(Action::Lock(true))?,
+        Some(Event::Locked(true))
+    ));
+    ensure!(matches!(
+        room.action(Action::Clip)?,
+        Some(Event::Save(HOST_SLOT))
+    ));
+    ensure!(matches!(
+        room.action(Action::Lock(false))?,
+        Some(Event::Locked(false))
+    ));
+    let Link::Host(host) = &room.link else {
+        unreachable!()
+    };
+    let mut replies = BTreeSet::new();
+    while replies.len() != 7 {
+        ensure!(Instant::now() < end, "Guest acknowledgements missing");
+        if let Some(HostEvent::Request { request, body }) = host.event(CLOSE_WAIT) {
+            ensure!(body == "save" && replies.insert(request.slot()));
+            ensure!(room.announce(host, Some(&request)).is_none());
+            ensure!(host.reply(&request, Value::Bool(false)));
+        }
+    }
+    // Let the guests process the replies before closing the control streams.
+    thread::sleep(Duration::from_millis(300));
+    drop(room);
+    for mut child in children {
+        ensure!(child.wait()?.success(), "One of the guests did not agree");
+    }
+    Ok(())
+}
+
 // A real host and two guests use loopback QUIC with no public discovery.
 // Test only the typed save event, never the system keyboard or a real recorder.
 #[test]
@@ -114,7 +264,7 @@ fn one_guest_triggers_three_clients_exactly_once() -> Result<()> {
     let short = code::publish_short(&store, &host.code())?;
     let room = code::resolve_code(&store, &short.text())?;
     let options = JoinOptions {
-        addrs: node.direct_addrs(),
+        addrs: loopback(&node),
         timeout: Duration::from_secs(5),
     };
     let connect = |name: &str| local_node().join(&room, &Hello::new(compat(), name), &options);
@@ -164,6 +314,9 @@ fn nickname_and_roster_checks_keep_roles_unambiguous() -> Result<()> {
         "  ",
         "A\nHost",
         "\u{200d}",
+        "\u{3164}",
+        "\u{fe0f}",
+        "\u{00ad}Host",
         "A\u{202e}tsoH",
         "1234567890123456789",
     ] {
@@ -183,6 +336,22 @@ fn nickname_and_roster_checks_keep_roles_unambiguous() -> Result<()> {
     guest.name = "Fake\u{2028}Host".into();
     let result = checked_roster(vec![member(1), guest], 2)?;
     assert_eq!(result[1].name, "Player 2");
+    let mut guest = member(2);
+    guest.name = "PLAYER\u{200d}\u{fe0f}".into();
+    assert!(
+        checked_roster(vec![member(1), guest], 2)?[1]
+            .name
+            .ends_with("#2")
+    );
+    let mut duplicates: Vec<_> = (1..=MAX_SLOTS).rev().map(member).collect();
+    duplicates[0].name = "PLAYER".into();
+    duplicates[1].name = "Player #8".into();
+    let displayed = checked_roster(duplicates, 2)?;
+    let labels: BTreeSet<_> = displayed.iter().map(|m| m.name.to_lowercase()).collect();
+    assert_eq!(labels.len(), MAX_SLOTS as usize);
+    assert_eq!(displayed[0].name, "Player");
+    assert_eq!(displayed[1].name, "Player #2");
+    assert!(displayed.iter().all(|m| nickname(&m.name).is_ok()));
     Ok(())
 }
 
@@ -218,7 +387,7 @@ fn open_host(node: &Node) -> Result<HostRoom> {
 fn join_host(host: &HostRoom, name: &str) -> Result<GuestRoom> {
     let opts = JoinOptions {
         timeout: Duration::from_secs(5),
-        addrs: host.node().direct_addrs(),
+        addrs: loopback(host.node()),
     };
     Ok(local_node().join(&host.code(), &Hello::new(compat(), name), &opts)?)
 }
@@ -432,7 +601,7 @@ fn eight_players_lock_kick_replace_reconnect_and_end() -> Result<()> {
     let reconnect = || -> Result<Lobby> {
         let opts = JoinOptions {
             timeout: Duration::from_secs(5),
-            addrs: host.node().direct_addrs(),
+            addrs: loopback(host.node()),
         };
         Ok(offline(Link::Guest(player.join(
             &host.code(),
@@ -508,19 +677,325 @@ fn invalid_guest_commands_cannot_trigger_recording() -> Result<()> {
     ));
     Ok(())
 }
-pub(crate) fn clip_rooms() -> Result<[Lobby; 3]> {
+pub(crate) fn clip_rooms(size: usize) -> Result<Vec<Lobby>> {
     let node = local_node();
     let host = open_host(&node)?;
     let opts = JoinOptions {
-        addrs: node.direct_addrs(),
+        addrs: loopback(&node),
         timeout: Duration::from_secs(5),
     };
-    let join = |name| local_node().join(&host.code(), &Hello::new(compat(), name), &opts);
-    let b = join("Ben")?;
-    let c = join("Chi")?;
-    Ok([
-        offline(Link::Host(host)),
-        offline(Link::Guest(b)),
-        offline(Link::Guest(c)),
-    ])
+    let code = host.code();
+    let mut rooms = vec![offline(Link::Host(host))];
+    for i in 1..size {
+        let guest = local_node().join(&code, &Hello::new(compat(), format!("Guest{i}")), &opts)?;
+        rooms.push(offline(Link::Guest(guest)));
+    }
+    Ok(rooms)
+}
+
+fn wait_lock(lobby: &Lobby, expected: bool) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        match lobby.next_event(|| true)? {
+            Some(Event::Locked(value)) if value == expected => return Ok(()),
+            Some(Event::Save(_)) => bail!("Unexpected save."),
+            _ => {}
+        }
+    }
+    bail!("Lock state did not converge.")
+}
+
+fn wait_end(lobby: &Lobby, message: &str) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        match lobby.next_event(|| true) {
+            Err(error) => {
+                ensure!(error.to_string().contains(message), "{error}");
+                ensure!(!lobby.is_live());
+                ensure!(lobby.connection(HOST_SLOT).is_none());
+                return Ok(());
+            }
+            Ok(Some(Event::Save(_))) => bail!("Save after shutdown."),
+            _ => {}
+        }
+    }
+    bail!("No terminal state received.")
+}
+
+#[test]
+fn kick_locks_short_and_full_invites_until_explicit_unlock() -> Result<()> {
+    let (host, welcome) = Lobby::open("Alex", None, || true)?;
+    let full = &welcome.invite;
+    let short = &welcome.code;
+    assert!(!short.is_empty());
+    let (old, guest_welcome) = Lobby::open("Alex", Some(short), || true)?;
+    assert_eq!(guest_welcome.invite, *full);
+    assert_eq!(guest_welcome.members[1].name, "Alex #2");
+    let (remaining, _) = Lobby::open("Bo", Some(full), || true)?;
+    let Link::Guest(inner) = &old.link else {
+        unreachable!()
+    };
+    let previous_node = inner.node().clone();
+    let Link::Host(h) = &host.link else {
+        unreachable!()
+    };
+    let slot = old.slot();
+    let old_peer = shortroom::peer_text(&previous_node.id());
+    let approved: Vec<_> = host
+        .members()
+        .into_iter()
+        .map(|m| (m.slot, m.peer))
+        .collect();
+    until(|| {
+        [&host, &old, &remaining]
+            .iter()
+            .all(|l| l.matches_audience(&approved))
+    });
+    assert!(
+        host.action(Action::Remove(slot, "old menu".into()))
+            .is_err()
+    );
+    assert!(h.is_open());
+    assert!(matches!(
+        host.action(Action::Remove(slot, old_peer.clone()))?,
+        Some(Event::Locked(true))
+    ));
+    assert!(!h.is_open());
+    assert!(!host.matches_audience(&approved));
+    wait_end(&old, "removed")?;
+    assert!(!old.matches_audience(&approved));
+    wait_lock(&remaining, true)?;
+    assert!(!remaining.matches_audience(&approved));
+    assert!(matches!(
+        host.action(Action::Clip)?,
+        Some(Event::Save(HOST_SLOT))
+    ));
+    assert_eq!(wait_save(&remaining)?, HOST_SLOT);
+    for invite in [short, full] {
+        let refusal = Lobby::open("Renamed", Some(invite), || true)
+            .err()
+            .context("unexpected rejoin")?;
+        assert!(refusal.to_string().contains("locked"), "{refusal}");
+        assert_eq!(host.members().len(), 2);
+    }
+    host.action(Action::Lock(false))?;
+    wait_lock(&remaining, false)?;
+    let opts = JoinOptions {
+        timeout: Duration::from_secs(5),
+        addrs: loopback(h.node()),
+    };
+    assert!(matches!(
+        previous_node.join(&h.code(), &Hello::new(compat(), "Renamed"), &opts),
+        Err(JoinError::Refused(Refusal::Kicked, _))
+    ));
+    let (fresh, _) = Lobby::open("Alex", Some(short), || true)?;
+    assert_eq!(fresh.slot(), slot);
+    assert!(!host.matches_audience(&approved));
+    assert!(host.action(Action::Remove(slot, old_peer)).is_err());
+    assert!(h.is_open());
+    let (extra, _) = Lobby::open("Extra", Some(full), || true)?;
+    drop(host);
+    for guest in [&remaining, &fresh, &extra] {
+        wait_end(guest, "ended")?;
+    }
+    assert!(Lobby::open("Late", Some(short), || true).is_err());
+    assert!(Lobby::open("Late", Some(full), || true).is_err());
+    Ok(())
+}
+
+#[test]
+fn seven_concurrent_guest_requests_deliver_one_save_to_all_eight() -> Result<()> {
+    let h = open_host(&local_node())?;
+    let guests: Vec<_> = (2..=MAX_SLOTS)
+        .map(|n| join_host(&h, &format!("Player {n}")).map(|g| offline(Link::Guest(g))))
+        .collect::<Result<_>>()?;
+    let host = offline(Link::Host(h));
+    until(|| guests.iter().all(|guest| guest.members() == host.members()));
+    thread::scope(|scope| -> Result<()> {
+        let senders: Vec<_> = guests
+            .iter()
+            .map(|g| scope.spawn(|| g.action(Action::Clip)))
+            .collect();
+        let first = wait_save(&host)?;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while senders.iter().any(|s| !s.is_finished()) && Instant::now() < deadline {
+            assert!(!matches!(host.next_event(|| true)?, Some(Event::Save(_))));
+        }
+        for (command, guest) in senders.into_iter().zip(&guests) {
+            let reply = command.join().unwrap()?;
+            if guest.slot() == first {
+                assert!(reply.is_none());
+            } else {
+                assert!(matches!(reply, Some(Event::Busy)));
+            }
+            assert_eq!(wait_save(guest)?, first);
+        }
+        assert!(matches!(host.action(Action::Clip)?, Some(Event::Busy)));
+        for guest in &guests {
+            let Link::Guest(g) = &guest.link else {
+                unreachable!()
+            };
+            assert!(g.try_event().is_none());
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn expired_request_and_notice_do_not_replay_after_a_stall() -> Result<()> {
+    let h = open_host(&local_node())?;
+    let guest = offline(Link::Guest(join_host(&h, "Guest")?));
+    assert!(h.notify(BROADCAST, &json!({"id":77,"from":1})));
+    let host = offline(Link::Host(h));
+    thread::scope(|scope| -> Result<()> {
+        let request = scope.spawn(|| guest.action(Action::Clip));
+        let Link::Host(h) = &host.link else {
+            unreachable!()
+        };
+        let token = next_request(h)?;
+        assert!(request.join().unwrap().is_err());
+        thread::sleep(Duration::from_millis(200));
+        assert!(host.announce(h, Some(&token)).is_none());
+        assert!(guest.next_event(|| true)?.is_none());
+        assert!(matches!(
+            host.action(Action::Clip)?,
+            Some(Event::Save(HOST_SLOT))
+        ));
+        assert_eq!(wait_save(&guest)?, HOST_SLOT);
+        Ok(())
+    })
+}
+
+#[test]
+fn paused_host_orders_saves_and_guest_resume_discards_pending_jitter() -> Result<()> {
+    let h = open_host(&local_node())?;
+    let guest = offline(Link::Guest(join_host(&h, "Guest")?));
+    let host = offline(Link::Host(h));
+    thread::scope(|scope| -> Result<()> {
+        let request = scope.spawn(|| guest.action(Action::Clip));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !request.is_finished() && Instant::now() < deadline {
+            assert!(!matches!(
+                host.next_event_since(|| true, |_| false)?,
+                Some(Event::Save(_))
+            ));
+        }
+        assert!(request.join().unwrap()?.is_none());
+        assert_eq!(wait_save(&guest)?, guest.slot());
+        Ok(())
+    })?;
+    let Link::Host(h) = &host.link else {
+        unreachable!()
+    };
+    let almost_ready = || {
+        guest.gate.lock().unwrap().last =
+            Some(Instant::now() - COOLDOWN + Duration::from_millis(350));
+    };
+    almost_ready();
+    assert!(h.notify(BROADCAST, &json!({"id":2,"from":1})));
+    assert!(guest.next_event(|| true)?.is_none());
+    assert!(guest.gate.lock().unwrap().pending.is_some());
+    let resumed = Instant::now();
+    while guest.gate.lock().unwrap().pending.is_some() {
+        assert!(
+            guest
+                .next_event_since(|| true, |received| received > resumed)?
+                .is_none()
+        );
+    }
+    almost_ready();
+    assert!(h.notify(BROADCAST, &json!({"id":3,"from":1})));
+    assert!(guest.next_event(|| true)?.is_none());
+    assert!(guest.gate.lock().unwrap().pending.is_some());
+    assert_eq!(wait_save(&guest)?, HOST_SLOT);
+    assert!(h.notify(BROADCAST, &json!({"id":3,"from":1})));
+    assert!(guest.next_event(|| true)?.is_none());
+    assert!(guest.gate.lock().unwrap().pending.is_none());
+    Ok(())
+}
+
+#[test]
+fn stalled_clip_readers_do_not_exhaust_control_stream_credit() -> Result<()> {
+    let h = open_host(&local_node())?;
+    let guest = offline(Link::Guest(join_host(&h, "Guest")?));
+    let host = offline(Link::Host(h));
+    let conn = guest.connection(HOST_SLOT).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let _stalled = rt.block_on(async {
+        let mut streams = vec![];
+        let data = vec![0; 128 * 1024];
+        for _ in 0..8 {
+            let (mut output, input) =
+                tokio::time::timeout(REQUEST_TIMEOUT, conn.open_bi()).await??;
+            output.set_priority(-10)?;
+            tokio::time::timeout(REQUEST_TIMEOUT, output.write_all(&data)).await??;
+            streams.push((output, input));
+        }
+        Ok::<_, anyhow::Error>(streams)
+    })?;
+    thread::scope(|scope| -> Result<()> {
+        let request = scope.spawn(|| guest.action(Action::Clip));
+        assert_eq!(wait_save(&host)?, guest.slot());
+        assert!(request.join().unwrap()?.is_none());
+        assert_eq!(wait_save(&guest)?, guest.slot());
+        Ok(())
+    })
+}
+
+#[test]
+fn leaving_during_a_request_wakes_controls_before_timeout() -> Result<()> {
+    let h = open_host(&local_node())?;
+    let guest = offline(Link::Guest(join_host(&h, "Guest")?));
+    thread::scope(|scope| -> Result<()> {
+        let pending = scope.spawn(|| guest.action(Action::Clip));
+        let token = next_request(&h)?;
+        let started = Instant::now();
+        guest.disconnect_guest();
+        assert!(pending.join().unwrap().is_err());
+        assert!(started.elapsed() < REQUEST_TIMEOUT / 2);
+        assert!(!guest.is_live());
+        until(|| !h.request_current(&token) && h.roster().len() == 1);
+        Ok(())
+    })
+}
+
+#[test]
+fn queued_saves_do_not_follow_a_reused_slot() -> Result<()> {
+    let h = open_host(&local_node())?;
+    let old = join_host(&h, "Old")?;
+    let observer = offline(Link::Guest(join_host(&h, "Observer")?));
+    let slot = old.slot();
+    assert!(h.notify(BROADCAST, &json!({"id":1, "from":slot})));
+    assert!(h.kick(slot, "Removed"));
+    let replacement = join_host(&h, "Replacement")?;
+    assert_eq!(replacement.slot(), slot);
+    until(|| observer.members() == h.roster());
+    assert!(h.notify(BROADCAST, &json!({"id":2, "from":HOST_SLOT})));
+    assert_eq!(wait_save(&observer)?, HOST_SLOT);
+    Ok(())
+}
+
+#[test]
+fn transport_loss_retires_membership_and_allows_clean_reconnect() -> Result<()> {
+    let h = open_host(&local_node())?;
+    let guest = offline(Link::Guest(join_host(&h, "Guest")?));
+    let observer = offline(Link::Guest(join_host(&h, "Watching")?));
+    let old = h.roster();
+    until(|| observer.members() == old);
+    let conn = h.guest_connection(guest.slot()).unwrap();
+    conn.close(shortroom::close::BYE.into(), b"offline");
+    wait_end(&guest, "lost")?;
+    until(|| h.roster().len() == 2 && observer.members() == h.roster());
+    let fresh = offline(Link::Guest(join_host(&h, "Guest")?));
+    until(|| h.roster().len() == 3 && observer.members() == h.roster());
+    let host = offline(Link::Host(h));
+    assert!(matches!(
+        host.action(Action::Clip)?,
+        Some(Event::Save(HOST_SLOT))
+    ));
+    assert_eq!(wait_save(&fresh)?, HOST_SLOT);
+    assert_eq!(wait_save(&observer)?, HOST_SLOT);
+    Ok(())
 }

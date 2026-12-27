@@ -1,9 +1,8 @@
 use super::*;
 use egui::{Event as Input, Key, Modifiers, PointerButton, RawInput};
 
-// The loopback resolver points to the last local host. Only tests that start
-// a Session need to reserve that address, including full-invite reconnects.
-static LOCAL_DISCOVERY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+// Avoid competing with the production cap on concurrent opening attempts.
+use crate::session::TEST_LOBBIES as LOCAL_DISCOVERY;
 
 struct Preview {
     app: ClipSync,
@@ -186,7 +185,8 @@ fn action_label_contrast_survives_the_transition() {
 #[test]
 fn sharing_is_opt_in_and_requires_a_folder() {
     let mut view = Preview::with(Settings::default());
-    view.click(510., 355.);
+    view.click(136., 473.);
+    assert_eq!(view.app.settings.recorder, Some(Recorder::Obs));
     view.click(910., 592.);
     view.click(910., 592.);
     assert_eq!(view.app.page, Page::Preferences);
@@ -205,6 +205,17 @@ fn sharing_is_opt_in_and_requires_a_folder() {
     assert!(view.app.settings.prefer_auto);
     view.click(753., 592.);
     assert_eq!(view.app.page, Page::Home);
+    assert!(!view.app.settings.prefer_auto);
+}
+
+#[test]
+fn keyboard_only_profiles_cannot_enable_automatic_sharing() {
+    let mut view = Preview::with(Settings::default());
+    view.click(510., 355.);
+    view.click(910., 592.);
+    view.click(910., 592.);
+    assert_eq!(view.app.page, Page::Preferences);
+    view.click(781., 275.);
     assert!(!view.app.settings.prefer_auto);
 }
 
@@ -337,6 +348,12 @@ fn lobby_settings_follow_the_live_session_through_save_cancel_and_disconnect() {
             .uses_profile(&host.app.settings)
     );
     assert_eq!(host.app.settings.key, "F7");
+    let session = host.app.session.as_ref().unwrap();
+    let mut conflict = host.app.settings.clone();
+    conflict.group.clone_from(&conflict.key);
+    assert!(session.save_changes(&host.app.settings, conflict, false)().is_err());
+    assert!(session.uses_profile(&host.app.settings));
+    let late = session.save_changes(&host.app.settings, host.app.settings.clone(), false);
     guest.click(690., 592.);
     assert!(!guest.app.session.as_ref().unwrap().armed());
     guest.click(551., 595.);
@@ -365,6 +382,7 @@ fn lobby_settings_follow_the_live_session_through_save_cancel_and_disconnect() {
     assert_eq!(guest.app.page, Page::Room);
     guest.click(848., 26.);
     host.click(108., 592.);
+    assert!(late().is_err());
     guest.wait_for(|a| a.session.is_none());
     assert_eq!(guest.app.page, Page::Preferences);
     guest.click(760., 590.);
@@ -453,6 +471,7 @@ fn create_join_pause_leave_and_rejoin_via_full_invite() {
     let mut host = player("Host");
     let mut guest = player("Guest");
     let folder = tempfile::tempdir().unwrap();
+    host.app.settings.select(Recorder::Obs);
     host.app.settings.clip_folder = Some(folder.path().to_owned());
     host.app.settings.prefer_auto = true;
     host.click(560., 285.);
@@ -483,6 +502,32 @@ fn create_join_pause_leave_and_rejoin_via_full_invite() {
     host.click(886., 299.);
     assert!(!host.app.session.as_ref().unwrap().clips.view().automatic);
     host.press(Key::Escape);
+    // A one-lobby opt-in may differ from the saved preference. Selecting
+    // Manual again must revoke consent on Save, and never on Cancel.
+    host.app.settings.prefer_auto = false;
+    let clips = host.app.session.as_ref().unwrap().clips.clone();
+    clips
+        .automatic(true, &host.app.room.as_ref().unwrap().members)
+        .unwrap();
+    host.click(848., 26.);
+    host.click(235., 399.);
+    assert!(host.app.preferences.stop_auto);
+    host.click(753., 592.);
+    assert!(clips.view().automatic);
+    host.click(848., 26.);
+    host.click(235., 399.);
+    host.click(910., 592.);
+    host.wait_for(|a| a.page == Page::Room);
+    assert!(!clips.view().automatic);
+    clips
+        .automatic(true, &host.app.room.as_ref().unwrap().members)
+        .unwrap();
+    host.click(848., 26.);
+    host.click(781., 399.);
+    host.click(910., 592.);
+    host.wait_for(|a| a.page == Page::Room);
+    assert!(host.app.settings.prefer_auto && clips.view().automatic);
+    assert!(!host.app.ask_auto && !host.app.sharing.confirm);
     guest.click(551., 595.);
     assert_eq!(guest.app.page, Page::Clips);
     guest.press(Key::Escape);
@@ -532,6 +577,7 @@ fn create_join_pause_leave_and_rejoin_via_full_invite() {
     assert!(host.app.removing.is_none());
     host.wait_for(|a| a.room.as_ref().is_some_and(|r| r.members.len() == 1));
     guest.wait_for(|a| a.page == Page::Home);
+    host.wait_for(|a| a.locked);
     assert!(
         guest
             .app
@@ -581,10 +627,22 @@ fn creating_and_ending_three_rooms_does_not_restore_old_events() {
     settings.select(Recorder::Other);
     settings.key = "Alt+F8".into();
     let mut client = Preview::with(settings);
-    for _ in 0..3 {
+    for cycle in 0..3 {
         client.click(560., 285.);
         client.wait_for(|a| a.page == Page::Room);
-        client.click(102., 594.);
+        if cycle == 1 {
+            client.app.power = crate::window::PowerEpoch::stale();
+            client.frame(vec![]);
+            assert!(
+                client
+                    .app
+                    .message
+                    .as_ref()
+                    .is_some_and(|(m, _)| m.contains("Sleep"))
+            );
+        } else {
+            client.click(102., 594.);
+        }
         assert!(client.app.session.is_none());
         assert!(client.app.room.is_none());
         client.frame(vec![]);
