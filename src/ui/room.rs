@@ -51,9 +51,9 @@ fn key(ui: &Ui, at: egui::Pos2, value: &str, orange: bool) {
     );
     let (fill, edge, color) = if orange {
         (
-            Color32::from_black_alpha(18),
-            Color32::from_black_alpha(47),
-            Color32::from_gray(34),
+            Color32::from_white_alpha(66),
+            Color32::from_white_alpha(100),
+            Color32::from_gray(24),
         )
     } else {
         (SURFACE, OUTLINE, FG)
@@ -237,9 +237,9 @@ fn invite(ui: &mut Ui, area: Rect, room: &Welcome, copied: &mut Option<Instant>)
     }
     if style::action(
         ui,
-        r(x - 10., y + 78., 162., 36.),
+        r(x, y + 82., area.width().min(176.), 36.),
         "Copy full invite",
-        Text,
+        Normal,
         Some(Glyph::Clipboard),
     ) {
         ui.ctx().copy_text(room.invite.clone());
@@ -304,10 +304,52 @@ fn member_name(ui: &mut Ui, row: Rect, m: &shortroom::Member, me: bool, opacity:
     }
 }
 
+fn recorder_status(ui: &mut Ui, zone: Rect, report: Option<Report>, me: bool, opacity: f32) {
+    let y = zone.center().y;
+    let x = zone.left();
+    let Some(report) = report else {
+        label(
+            ui,
+            x + 28.,
+            y,
+            "Unavailable",
+            font(13.),
+            QUIET.gamma_multiply(opacity),
+        );
+        ui.interact(zone, ui.id().with("no-report"), Sense::hover())
+            .on_hover_text("This player hasn’t reported a recorder status.");
+        return;
+    };
+    let status = status::Indicator::from_report(report);
+    let color = match report.activity {
+        Activity::Ready => GREEN,
+        Activity::Disabled => ACCENT,
+        Activity::Paused | Activity::Missing | Activity::Unknown => QUIET,
+        _ => SECONDARY,
+    };
+    ui.scope(|ui| {
+        ui.multiply_opacity(opacity);
+        logo(ui, report.app, pos2(x + 9., y), 16.);
+        label(ui, x + 28., y, status.label, font(13.), color);
+    });
+    let text = if me {
+        format!("{}\n{}", report.app.name(), status.help)
+    } else {
+        format!(
+            "{} · Reported by this player\n{}",
+            report.app.name(),
+            status.help
+        )
+    };
+    ui.interact(zone, ui.id().with("row-recorder"), Sense::hover())
+        .on_hover_text(text);
+}
+
 fn actions_menu(ui: &mut Ui, at: egui::Pos2, slot: u8) -> (bool, bool) {
     let show = egui::Area::new(ui.id().with(("member-actions", slot)))
         .order(egui::Order::Foreground)
         .fixed_pos(at)
+        .fade_in(false)
         .movable(false)
         .show(ui.ctx(), |ui| {
             let bounds = Rect::from_min_size(ui.min_rect().min, vec2(158., 48.));
@@ -368,7 +410,7 @@ fn waiting(ui: &mut Ui, bounds: Rect, locked: bool, has_code: bool) {
     let hint = if locked {
         "Unlock the lobby so friends can join with your invite."
     } else if has_code {
-        "Send your code to a friend. They can paste it into Play together and press Enter to join."
+        "Click your lobby code to copy it, then send it to a friend. They can join from Play together."
     } else {
         "Share the full invite. Your friends can paste it directly into the lobby code boxes."
     };
@@ -377,17 +419,10 @@ fn waiting(ui: &mut Ui, bounds: Rect, locked: bool, has_code: bool) {
         return;
     }
     if has_code {
-        label(
-            ui,
-            x,
-            y + 110.,
-            "Joining with a code",
-            medium(14.),
-            SECONDARY,
-        );
-        key(ui, pos2(x + 169., y + 110.), "Ctrl + V", false);
-        icon(ui, Glyph::Right, pos2(x + 216., y + 110.), 15., QUIET);
-        key(ui, pos2(x + 258., y + 110.), "Enter", false);
+        label(ui, x, y + 92., "On their PC", medium(14.), SECONDARY);
+        key(ui, pos2(x + 124., y + 92.), "Ctrl + V", false);
+        icon(ui, Glyph::Right, pos2(x + 171., y + 92.), 15., QUIET);
+        key(ui, pos2(x + 213., y + 92.), "Enter", false);
     }
 }
 impl ClipSync {
@@ -419,10 +454,38 @@ impl ClipSync {
             } else {
                 b.width()
             },
-            if wide { 368. } else { 202. },
+            if wide {
+                (footer - top - 75.).clamp(370., 404.)
+            } else {
+                178.
+            },
         );
         let right = b.right();
         frame(ui, left, PANEL, EDGE);
+        if wide {
+            let top_band = Rect::from_min_max(
+                left.min + vec2(hair(ui), hair(ui)),
+                pos2(left.right() - hair(ui), left.top() + 163.),
+            );
+            ui.painter().rect_filled(
+                rect(ui, top_band),
+                egui::CornerRadius {
+                    nw: 7,
+                    ne: 7,
+                    sw: 0,
+                    se: 0,
+                },
+                Color32::from_rgb(22, 22, 25),
+            );
+            line(ui, top_band.left(), top_band.right(), top_band.bottom());
+        } else {
+            let split = left.left() + 220.;
+            ui.painter().vline(
+                split,
+                left.top() + 18. ..=left.bottom() - 18.,
+                Stroke::new(hair(ui), EDGE),
+            );
+        }
         let pad = if b.width() < 620. { 17. } else { 23. };
         let x = left.left() + pad;
         let y = left.top() + 22.;
@@ -441,17 +504,16 @@ impl ClipSync {
             self.message = Some(("Full invite copied. Share it privately.".into(), false));
         }
         let sx = if wide { x } else { x + 221. };
-        let sy = if wide { y + 160. } else { y + 4. };
+        let sy = if wide { y + 170. } else { y + 4. };
         let end = left.right() - pad;
-        if wide {
-            line(ui, x, end, y + 131.);
-        }
         if let Some(app) = self.settings.recorder {
             logo(ui, app, pos2(sx + 18., sy + 18.), 32.);
             label(ui, sx + 48., sy + 6., app.name(), medium(15.), FG);
-            self.indicator(app).draw(ui, sx + 48., sy + 29., SECONDARY);
+            let indicator = self.indicator(app);
+            indicator.draw(ui, sx + 48., sy + 29., SECONDARY);
+            indicator.explain(ui, r(sx, sy - 7., end - sx, 51.));
         }
-        let gy = sy + if wide { 86. } else { 75. };
+        let gy = if wide { left.bottom() - 91. } else { sy + 72. };
         if wide {
             line(ui, sx, end, sy + 59.);
         }
@@ -475,7 +537,12 @@ impl ClipSync {
         } else {
             "Manual"
         };
-        let row = r(sx - 8., gy + 21., end - sx + 16., 38.);
+        let row = r(
+            sx - 8.,
+            gy + if wide { 28. } else { 21. },
+            end - sx + 16.,
+            38.,
+        );
         let mode = ui
             .interact(row, ui.id().with("sharing"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -573,8 +640,9 @@ impl ClipSync {
         }
         line(ui, list_x, right, list_y + 55.);
         let count = room.members.len();
-        let pitch = ((footer - 74. - list_y - 58.) / count.max(1) as f32).clamp(38., 52.);
+        let pitch = ((footer - 69. - list_y - 58.) / count.max(1) as f32).clamp(38., 52.);
         let t = self.roster.progress(ui);
+        let local_report = self.settings.recorder.map(|app| self.report(app, armed));
         let mut at = None;
         let mut changed = false;
         for (i, m) in room.members.iter().enumerate() {
@@ -594,16 +662,17 @@ impl ClipSync {
                 let a = tween(ui, ui.id().with("hover"), hovered);
                 ui.painter().rect_filled(row, 6, mix(BASE, PANEL, a));
                 let mut name = row;
-                if allow {
-                    name.max.x -= 40.;
-                }
-                member_name(
-                    ui,
-                    name,
-                    m,
-                    m.slot == room.me,
-                    if old.is_some() { 1. } else { t },
-                );
+                let me = m.slot == room.me;
+                let opacity = if old.is_some() { 1. } else { t };
+                let start = right - if host { 188. } else { 149. };
+                name.max.x = start - 8.;
+                member_name(ui, name, m, me, opacity);
+                let report = if me {
+                    local_report
+                } else {
+                    self.session.as_ref().and_then(|s| s.reports.get(m))
+                };
+                recorder_status(ui, r(start, cy - 16., 144., 32.), report, me, opacity);
                 if allow {
                     if mini(
                         ui,
@@ -695,7 +764,7 @@ impl ClipSync {
             ("Automatic sharing is on for these players.", false)
         } else {
             (
-                "Everyone can request a clip. Review yours in Clips before sharing.",
+                "Anyone can request a clip. Open Clips to review yours before sharing.",
                 false,
             )
         };
@@ -712,14 +781,14 @@ impl ClipSync {
             } else {
                 Glyph::Info
             },
-            pos2(b.left() + 9., footer - 36.),
+            pos2(b.left() + 9., footer - 39.),
             17.,
             color,
         );
         paragraph(
             ui,
             b.left() + 26.,
-            footer - 46.,
+            footer - 49.,
             b.width() - 26.,
             notice,
             color,

@@ -141,6 +141,8 @@ impl ClipSync {
             self.page,
             Page::Choose | Page::Setup | Page::Preferences | Page::Home | Page::Room
         ) && ctx.input(|i| i.focused && i.viewport().minimized != Some(true));
+        // Keep reporting status while the game has focus or ClipSync is in the tray.
+        let active = active || self.session.is_some();
         if let Some(found) = self.discovery.poll(ctx, active) {
             self.detected = found;
             if self.page == Page::Choose
@@ -160,6 +162,9 @@ impl ClipSync {
                 self.settings.obs_port,
                 self.settings.password.clone(),
             ));
+        }
+        if let (Some(session), Some(app)) = (&self.session, self.settings.recorder) {
+            session.reports.set(self.report(app, session.armed()));
         }
         if let Some(rx) = &self.saving {
             let result = match rx.try_recv() {

@@ -104,7 +104,9 @@ impl ClipSync {
             let y = top + 128.;
             logo(ui, app, pos2(x + 19., y), 36.);
             label(ui, x + 53., y - 10., app.name(), strong(16.), FG);
-            self.indicator(app).draw(ui, x + 53., y + 13., SECONDARY);
+            let indicator = self.indicator(app);
+            indicator.draw(ui, x + 53., y + 13., SECONDARY);
+            indicator.explain(ui, r(x + 53., y + 1., 145., 24.));
             if button(
                 ui,
                 r(right - 152., y - 19., 152., 38.),

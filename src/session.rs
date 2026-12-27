@@ -1,4 +1,5 @@
 use crate::clips::Clips;
+use crate::lobby::presence::{Exchange, Reports};
 use crate::lobby::{Action, COOLDOWN, Event, Lobby, Welcome, nickname};
 use crate::recorder::{Settings, Target};
 use crate::shortcut::Binding;
@@ -134,6 +135,7 @@ impl Drop for Opening {
 
 pub struct Session {
     pub clips: Clips,
+    pub reports: Reports,
     tx: mpsc::SyncSender<Command>,
     updates: Arc<Mutex<VecDeque<Update>>>,
     state: Arc<State>,
@@ -151,8 +153,10 @@ impl Session {
         };
         let state = Arc::new(State::default());
         let clips = Clips::new(ctx);
+        let reports = Reports::default();
         let this = Self {
             clips: clips.clone(),
+            reports: reports.clone(),
             tx: tx.clone(),
             updates: feed.updates.clone(),
             state: state.clone(),
@@ -225,10 +229,19 @@ impl Session {
                             }
                         }
                     })?;
+                let mut exchange = Exchange::default();
+                let mut roster = welcome.members.clone();
+                let mut changed = true;
                 feed.post(Update::Joined(welcome));
                 while state.live() {
+                    if exchange.poll(&reports, &lobby, &roster, changed) {
+                        feed.ctx.request_repaint();
+                    }
+                    changed = false;
                     if let Some(event) = lobby.next_event(|| state.live())? {
                         if let Event::Members(members) = &event {
+                            roster.clone_from(members);
+                            changed = true;
                             clips.roster(members);
                         }
                         dispatch.event(event);

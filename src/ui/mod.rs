@@ -11,6 +11,7 @@ mod style;
 #[cfg(test)]
 mod tests;
 
+use crate::lobby::presence::{Activity, Report};
 use crate::lobby::{Action, Event, Welcome};
 use crate::recorder::{self, APPS, Recorder, Settings, Status};
 use crate::session::{Session, Update};
@@ -197,7 +198,9 @@ impl ClipSync {
 
     fn go(&mut self, page: Page) {
         self.editing_obs = false;
-        self.replay = None;
+        if !matches!(page, Page::Clips | Page::Room) {
+            self.replay = None;
+        }
         if page == Page::Choose {
             self.film.restart();
         }

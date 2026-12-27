@@ -16,7 +16,9 @@ impl ClipSync {
         );
         logo(ui, app, pos2(x + 20., y), 39.);
         label(ui, x + 60., y - 10., app.name(), strong(16.), FG);
-        self.indicator(app).draw(ui, x + 60., y + 13., SECONDARY);
+        let indicator = self.indicator(app);
+        indicator.draw(ui, x + 60., y + 13., SECONDARY);
+        indicator.explain(ui, r(x + 60., y + 1., 145., 24.));
         if editing {
             if short {
                 paragraph(ui, x, top + 69., area.width() - 44., app.hint(), SECONDARY);

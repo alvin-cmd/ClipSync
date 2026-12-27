@@ -8,35 +8,62 @@ pub(super) struct Indicator {
 
 impl Indicator {
     fn new(app: Recorder, process: Status, replay: Option<bool>) -> Self {
-        let (label, dot, help) = match (app, process, replay) {
-            (Recorder::Other, _, _) => (
-                "Other recorders",
+        Self::from_report(Report::new(app, process, replay))
+    }
+
+    pub(super) fn from_report(report: Report) -> Self {
+        let (label, dot, help) = match report.activity {
+            Activity::Paused => (
+                "Paused",
                 QUIET,
-                "Use Test clip in setup to check your recorder.",
+                "ClipSync is paused on this PC. Group requests will be skipped.",
             ),
-            (_, Status::Missing, _) => (
+            Activity::Unknown if report.app == Recorder::Other => (
+                "Custom shortcut",
+                QUIET,
+                "ClipSync can’t verify clipping for custom shortcuts.",
+            ),
+            Activity::Unknown => (
+                "Unverified",
+                QUIET,
+                "No recent recording status is available.",
+            ),
+            Activity::Missing => (
                 "Not detected",
                 QUIET,
-                "Start the recorder, then scan again.",
+                "The selected recorder was not detected.",
             ),
-            (_, Status::Installed, _) => {
-                ("Installed", QUIET, "Open the recorder and enable clipping.")
-            }
-            (Recorder::Obs, Status::Running, Some(true)) => {
-                ("Ready", GREEN, "OBS reports that Replay Buffer is active.")
-            }
-            (Recorder::Obs, Status::Running, Some(false)) => {
-                ("Clipping disabled", ACCENT, "Start Replay Buffer in OBS.")
-            }
-            (_, Status::Running, _) => (
+            Activity::Installed => (
+                "Installed",
+                QUIET,
+                "The recorder is installed but isn’t running.",
+            ),
+            Activity::Ready => ("Ready", GREEN, "OBS reports that Replay Buffer is active."),
+            Activity::Disabled => (
+                "Clipping disabled",
+                ACCENT,
+                "OBS reports that Replay Buffer is off.",
+            ),
+            Activity::Running => (
                 "App running",
                 Color32::from_rgb(233, 190, 83),
-                "Clipping is unverified. Use Test clip in setup and check your clips.",
+                if report.app == Recorder::Discord {
+                    "Discord is running. ClipSync can’t verify whether Discord Clips is enabled."
+                } else {
+                    "The app is running. ClipSync hasn’t verified that clipping is active."
+                },
             ),
         };
         Self { label, dot, help }
     }
-
+    pub(super) fn explain(&self, ui: &Ui, zone: Rect) {
+        ui.interact(
+            zone,
+            ui.id().with(("recording-help", self.label)),
+            Sense::hover(),
+        )
+        .on_hover_text(self.help);
+    }
     pub fn draw(&self, ui: &Ui, x: f32, y: f32, fg: Color32) {
         ui.painter()
             .circle_filled(snap(ui, pos2(x + 3., y)), 3.2, self.dot);
@@ -45,6 +72,24 @@ impl Indicator {
 }
 
 impl ClipSync {
+    pub(super) fn report(&self, app: Recorder, armed: bool) -> Report {
+        if !armed || self.discovery.failed {
+            return Report {
+                app,
+                activity: if armed {
+                    Activity::Unknown
+                } else {
+                    Activity::Paused
+                },
+            };
+        }
+        Report::new(
+            app,
+            self.detected[app as usize],
+            self.replay.as_ref().and_then(|r| r.active()),
+        )
+    }
+
     pub(super) fn indicator(&self, app: Recorder) -> Indicator {
         if self.discovery.failed && app != Recorder::Other {
             return Indicator {

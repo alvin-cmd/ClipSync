@@ -322,6 +322,67 @@ fn until(check: impl Fn() -> bool) {
 }
 
 #[test]
+fn recorder_reports_reach_the_other_players_without_requesting_a_save() -> Result<()> {
+    use super::presence::{Activity, Exchange, Report, Reports};
+    use crate::recorder::Recorder;
+    let host = open_host(&local_node())?;
+    let a = offline(Link::Guest(join_host(&host, "First")?));
+    let b = offline(Link::Guest(join_host(&host, "Second")?));
+    let h = offline(Link::Host(host));
+    let members = h.members();
+    until(|| a.members() == members && b.members() == members);
+    let viewers = [&h, &a, &b];
+    let data: [Reports; 3] = std::array::from_fn(|_| Reports::default());
+    let mut senders: [Exchange; 3] = std::array::from_fn(|_| Exchange::default());
+    let discord = Report {
+        app: Recorder::Discord,
+        activity: Activity::Running,
+    };
+    let obs = Report {
+        app: Recorder::Obs,
+        activity: Activity::Ready,
+    };
+    data[0].set(discord);
+    data[1].set(obs);
+    for (activity, expect) in [
+        (Activity::Ready, obs),
+        (
+            Activity::Paused,
+            Report {
+                activity: Activity::Paused,
+                ..obs
+            },
+        ),
+    ] {
+        data[1].set(Report { activity, ..obs });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            for i in 0..3 {
+                senders[i].poll(&data[i], viewers[i], &members, false);
+            }
+            if data[1].get(&members[0]) == Some(discord)
+                && data[2].get(&members[0]) == Some(discord)
+                && data[0].get(&members[1]) == Some(expect)
+                && data[2].get(&members[1]) == Some(expect)
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "status missing on a connected peer"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    for viewer in viewers {
+        while let Some(event) = viewer.next_event(|| true)? {
+            assert!(!matches!(event, Event::Save(_)));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn eight_players_lock_kick_replace_reconnect_and_end() -> Result<()> {
     let room = offline(Link::Host(open_host(&local_node())?));
     let Link::Host(host) = &room.link else {
