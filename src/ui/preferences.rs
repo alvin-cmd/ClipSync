@@ -17,6 +17,7 @@ pub(super) struct Form {
     folder: Option<mpsc::Receiver<Result<Option<PathBuf>>>>,
     pub discard: bool,
     pub capturing: bool,
+    pub stop_auto: bool,
 }
 
 impl ClipSync {
@@ -42,7 +43,7 @@ impl ClipSync {
     fn changed(&self) -> bool {
         self.previous
             .as_ref()
-            .is_some_and(|e| e.original != self.settings)
+            .is_some_and(|e| e.original != self.settings || self.preferences.stop_auto)
     }
 
     pub(super) fn toggle_settings(&mut self, ctx: &Context) {
@@ -84,12 +85,13 @@ impl ClipSync {
             {
                 self.replay = None;
             }
-            if self.session.is_some() {
-                if old.prefer_auto != self.settings.prefer_auto
+            if let Some(session) = &self.session {
+                if self.preferences.stop_auto
+                    || old.prefer_auto != self.settings.prefer_auto
                     || old.clip_folder != self.settings.clip_folder
                     || old.recorder != self.settings.recorder
                 {
-                    self.ask_auto = self.settings.prefer_auto;
+                    self.ask_auto = self.settings.prefer_auto && !session.clips.view().automatic;
                     self.sharing.confirm = false;
                 }
                 self.update_tray();
@@ -174,15 +176,13 @@ impl ClipSync {
         }
         self.preferences.folder = None;
         match result {
-            Ok(Ok(Some(path))) => match clips::check_folder(&path) {
-                Ok(()) => {
-                    self.settings.clip_folder = Some(path);
-                    self.message = None;
-                }
-                Err(e) => self.error(e),
-            },
+            Ok(Ok(Some(path))) => {
+                self.settings.clip_folder = Some(path);
+                self.message = None;
+            }
             Ok(Ok(None)) => {}
-            _ => self.message = Some(("Couldn’t open the folder picker.".into(), true)),
+            Ok(Err(e)) => self.error(e),
+            Err(_) => self.message = Some(("Couldn’t open the folder picker.".into(), true)),
         }
     }
 
@@ -347,8 +347,13 @@ impl ClipSync {
             },
             if busy { Disabled } else { Normal },
         ) {
-            self.preferences.folder =
-                Some(background::background(ui.ctx(), || clips::choose(true)));
+            self.preferences.folder = Some(background::background(ui.ctx(), || {
+                let folder = clips::choose(true)?;
+                if let Some(path) = &folder {
+                    clips::check_folder(path)?;
+                }
+                Ok(folder)
+            }));
         }
         if has
             && !busy
@@ -436,12 +441,20 @@ impl ClipSync {
             fields.bottom() + 37.
         };
 
+        let live_auto = self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.clips.view().automatic);
         label(
             ui,
             x,
             y,
             if first {
                 "How do you want to share clips?"
+            } else if live_auto {
+                "Sharing preference  ·  Automatic in this lobby"
+            } else if self.room.is_some() {
+                "Sharing preference  ·  Manual in this lobby"
             } else {
                 "Clip sharing"
             },
@@ -467,15 +480,24 @@ impl ClipSync {
             "Review each clip before sending it.",
             !self.settings.prefer_auto,
         );
+        let can_auto = self.settings.recorder == Some(Recorder::Obs);
+        if !can_auto {
+            choices.disable();
+        }
         let auto = option(
             &mut choices,
             r(end - width, y + 23., width, h),
             "Automatic",
-            "Confirm the players, then share new clips.",
+            if can_auto {
+                "Confirm the players, then share OBS replays."
+            } else {
+                "Requires OBS to identify the saved file."
+            },
             self.settings.prefer_auto,
         );
         if !busy && (manual || auto) {
-            self.settings.prefer_auto = auto;
+            self.settings.prefer_auto = can_auto && auto;
+            self.preferences.stop_auto = manual && live_auto;
             self.message = None;
         }
         let row = y + 23. + h + 46.;
@@ -597,13 +619,6 @@ impl ClipSync {
             self.settings.group = group.to_string();
             if let recorder::Target::Keys(_, key) = target {
                 self.settings.key = key.to_string();
-            }
-            if self.session.is_none()
-                && let Some(path) = &self.settings.clip_folder
-                && let Err(e) = clips::check_folder(path)
-            {
-                self.error(e);
-                return;
             }
             if self.first_run && reopen {
                 self.finish_settings(true);

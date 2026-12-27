@@ -24,7 +24,7 @@ use background::Discovery;
 pub use background::Startup;
 use eframe::egui::{self, Color32, Context, Id, Rect, Sense, Stroke, Ui, pos2, vec2};
 use shortroom::HOST_SLOT;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 use style::*;
 
@@ -42,6 +42,7 @@ enum Page {
 }
 
 pub struct ClipSync {
+    power: window::PowerEpoch,
     film: art::Timeline,
     transition: Option<Instant>,
     tray: Option<Tray>,
@@ -63,7 +64,7 @@ pub struct ClipSync {
     locked: bool,
     message: Option<(String, bool)>,
     countdown: Option<Instant>,
-    testing: Option<mpsc::Receiver<Result<String>>>,
+    testing: Option<(Arc<()>, mpsc::Receiver<Result<String>>)>,
     discovery: Discovery,
     replay: Option<recorder::ReplayMonitor>,
     editing_obs: bool,
@@ -100,6 +101,7 @@ impl ClipSync {
             Some(_) => Page::Home,
         };
         Self {
+            power: window::PowerEpoch::default(),
             film: Default::default(),
             transition: None,
             tray: None,
@@ -267,21 +269,35 @@ impl ClipSync {
                 }
                 match self.settings.route() {
                     Err(e) => self.error(e),
+                    Ok((_, recorder::Target::Keys(_, key)))
+                        if self.session.is_some()
+                            && self
+                                .active_profile()
+                                .route()
+                                .is_ok_and(|(active, _)| active == key) =>
+                    {
+                        self.message = Some((
+                            "Save the new group shortcut before testing this key.".into(),
+                            true,
+                        ));
+                    }
                     Ok((_, target)) => {
-                        let (tx, rx) = mpsc::channel();
-                        self.testing = Some(rx);
-                        let ctx = ctx.clone();
-                        std::thread::spawn(move || {
-                            let _ = tx.send(target.trigger());
-                            ctx.request_repaint();
+                        let guard = Arc::new(());
+                        let token = Arc::downgrade(&guard);
+                        let power = self.power;
+                        let rx = background::background(ctx, move || {
+                            target
+                                .trigger_while(|| power.current() && token.strong_count() > 0)
+                                .map(|outcome| outcome.message)
                         });
+                        self.testing = Some((guard, rx));
                     }
                 }
             } else {
                 ctx.request_repaint_after(Duration::from_millis(100));
             }
         }
-        if let Some(rx) = &self.testing {
+        if let Some((_, rx)) = &self.testing {
             match rx.try_recv() {
                 Ok(result) => {
                     self.testing = None;
@@ -343,6 +359,24 @@ impl ClipSync {
         }
     }
     fn events(&mut self) {
+        if !self.power.current() {
+            self.power = window::PowerEpoch::default();
+            self.countdown = None;
+            self.testing = None;
+            self.replay = None;
+            if self.session.is_some() {
+                self.leave();
+                let message = Some((
+                    "Sleep interrupted the lobby. Create or join a new session.".into(),
+                    true,
+                ));
+                if let Some(editor) = &mut self.previous {
+                    editor.message = message;
+                } else {
+                    self.message = message;
+                }
+            }
+        }
         if let Some(tray) = &self.tray {
             tray.poll();
         }
@@ -353,7 +387,8 @@ impl ClipSync {
             }
             match update {
                 Update::Joined(hello) => {
-                    self.ask_auto = self.active_profile().prefer_auto;
+                    self.ask_auto = self.active_profile().prefer_auto
+                        && self.active_profile().recorder == Some(Recorder::Obs);
                     self.room = Some(hello);
                     if let Some(editor) = &mut self.previous {
                         editor.from = Page::Room;

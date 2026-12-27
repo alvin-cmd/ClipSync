@@ -1,7 +1,7 @@
 use crate::clips::Clips;
 use crate::lobby::presence::{Exchange, Reports};
-use crate::lobby::{Action, COOLDOWN, Event, Lobby, Welcome, nickname};
-use crate::recorder::{Settings, Target};
+use crate::lobby::{Action, Event, Lobby, Welcome, nickname};
+use crate::recorder::{Settings, Target, TriggerOutcome};
 use crate::shortcut::{Binding, Shortcut};
 use anyhow::{Result, bail, ensure};
 use eframe::egui;
@@ -65,14 +65,16 @@ impl Feed {
 // cannot make an earlier request valid again, even if both clicks are fast.
 #[derive(Default)]
 struct State {
+    power: crate::window::PowerEpoch,
     closed: AtomicBool,
     capturing: AtomicBool,
     binding_generation: AtomicUsize,
     epoch: AtomicUsize,
+    since: Mutex<Option<Instant>>,
 }
 impl State {
     fn live(&self) -> bool {
-        !self.closed.load(Ordering::Acquire)
+        !self.closed.load(Ordering::Acquire) && self.power.current()
     }
 
     fn ticket(&self) -> Option<usize> {
@@ -81,10 +83,26 @@ impl State {
     }
 
     fn set_armed(&self, enabled: bool) {
-        // The UI owns pause/resume. The other threads only read the epoch.
+        // Route changes increment by two, preserving the pause bit.
         if self.epoch.load(Ordering::Acquire).is_multiple_of(2) != enabled {
+            let mut since = self.since.lock().unwrap();
+            *since = Some(Instant::now());
             self.epoch.fetch_add(1, Ordering::AcqRel);
         }
+    }
+
+    fn eligible_ticket(&self, received: Instant) -> Option<usize> {
+        let since = self.since.lock().unwrap();
+        if since.is_some_and(|t| received <= t) {
+            return None;
+        }
+        self.ticket()
+    }
+
+    fn changed_route(&self) {
+        let mut since = self.since.lock().unwrap();
+        *since = Some(Instant::now());
+        self.epoch.fetch_add(2, Ordering::AcqRel);
     }
 }
 
@@ -115,6 +133,9 @@ impl Command {
 // A canceled lookup may still be unwinding inside the network library. Bound
 // that work even when someone clicks Join and Cancel repeatedly while offline.
 static OPENING: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(test)]
+pub(crate) static TEST_LOBBIES: Mutex<()> = Mutex::new(());
 
 struct Opening;
 impl Opening {
@@ -173,8 +194,21 @@ pub struct Session {
     state: Arc<State>,
 }
 
+type Trigger = fn(&Target, &dyn Fn() -> bool) -> Result<TriggerOutcome>;
+
 impl Session {
     pub fn start(ctx: &egui::Context, settings: Settings, invite: Option<String>) -> Result<Self> {
+        Self::start_with(ctx, settings, invite, |target, active| {
+            target.trigger_while(active)
+        })
+    }
+
+    fn start_with(
+        ctx: &egui::Context,
+        settings: Settings,
+        invite: Option<String>,
+        trigger: Trigger,
+    ) -> Result<Self> {
         nickname(&settings.player)?;
         let (group, target) = settings.route()?;
         let opening = Opening::acquire()?;
@@ -204,8 +238,19 @@ impl Session {
                 if !state.live() {
                     return Ok(());
                 }
-                #[cfg(not(test))]
-                settings.save()?;
+                // A failed binding must not publish a lobby or briefly appear in one.
+                let binding = bind(group, 1, state.clone(), tx)?;
+                {
+                    let mut active = route.lock().unwrap();
+                    if !state.live() {
+                        return Ok(());
+                    }
+                    active.binding = binding;
+                }
+                let settings_error = settings.save_while(|| state.live()).err();
+                if !state.live() {
+                    return Ok(());
+                }
                 let (lobby, welcome) =
                     Lobby::open(&settings.player, invite.as_deref(), || state.live())?;
                 drop(opening);
@@ -213,24 +258,19 @@ impl Session {
                     return Ok(());
                 }
                 let lobby = Arc::new(lobby);
-                if let Some(folder) = settings.clip_folder.clone()
-                    && clips.set_folder(Some(folder)).is_err()
-                {
-                    feed.post(Update::Failed(
-                        "Recorder folder unavailable. Choose a folder in Clips.".into(),
-                    ));
-                }
+                let missing_folder = settings.clip_folder.is_some()
+                    && clips.set_folder(settings.clip_folder.clone()).is_err();
                 clips.start(Arc::downgrade(&lobby))?;
                 clips.roster(&welcome.members);
-                let binding = bind(group, 0, state.clone(), tx)?;
-                route.lock().unwrap().binding = binding;
                 let dispatch = Dispatch {
                     state: state.clone(),
                     recorder: start_output(
                         Arc::downgrade(&route),
+                        Arc::downgrade(&lobby),
                         state.clone(),
                         feed.clone(),
                         clips.clone(),
+                        trigger,
                     )?,
                     feed: feed.clone(),
                 };
@@ -242,23 +282,15 @@ impl Session {
                 thread::Builder::new()
                     .name("lobby-controls".into())
                     .spawn(move || {
-                        let mut last: Option<Instant> = None;
                         for cmd in commands {
                             let Some(room) = weak.upgrade() else { break };
-                            if !cmd.valid(&out.state) {
+                            if !cmd.valid(&out.state) || !room.is_live() {
                                 continue;
                             }
-                            if matches!(cmd.action, Action::Clip) {
-                                if last.is_some_and(|then| {
-                                    cmd.sent.saturating_duration_since(then) < COOLDOWN
-                                }) {
-                                    out.event(Event::Busy);
-                                    continue;
-                                }
-                                last = Some(cmd.sent);
-                            }
+                            // Only the host knows when a request was accepted. A
+                            // refusal or timeout must not restart the cooldown.
                             match room.action(cmd.action) {
-                                Ok(Some(event)) => out.event(event),
+                                Ok(Some(event)) => out.event(event, cmd.epoch),
                                 Ok(None) => {}
                                 Err(e) => out.feed.post(Update::Failed(e.to_string())),
                             }
@@ -267,26 +299,49 @@ impl Session {
                 let mut exchange = Exchange::default();
                 let mut roster = welcome.members.clone();
                 let mut changed = true;
+                state.binding_generation.store(1, Ordering::Release);
                 feed.post(Update::Joined(welcome));
+                if missing_folder {
+                    feed.post(Update::Failed(
+                        "Recorder folder unavailable. Choose a folder in Clips.".into(),
+                    ));
+                } else if let Some(e) = settings_error {
+                    feed.post(Update::Failed(e.to_string()));
+                }
                 while state.live() {
                     if exchange.poll(&reports, &lobby, &roster, changed) {
                         feed.ctx.request_repaint();
                     }
                     changed = false;
-                    if let Some(event) = lobby.next_event(|| state.live())? {
+                    // Keep the exact ticket authorized for this notification.
+                    // Pause or a settings commit can race the network call.
+                    let ticket = std::cell::Cell::new(None);
+                    if let Some(event) = lobby
+                        .next_event_since(
+                            || state.live(),
+                            |at| {
+                                ticket.set(state.eligible_ticket(at));
+                                ticket.get().is_some()
+                            },
+                        )
+                        .inspect_err(|_| lobby.disconnect_guest())?
+                    {
                         if let Event::Members(members) = &event {
                             roster.clone_from(members);
                             changed = true;
                             clips.roster(members);
                         }
-                        dispatch.event(event);
+                        dispatch.event(event, ticket.get());
                     }
                 }
+                // A controls worker may still be waiting on a reply.
+                lobby.disconnect_guest();
                 Ok(())
             };
             let result = run();
-            clips.close();
             state.closed.store(true, Ordering::Release);
+            clips.close();
+            release_binding(&route);
             if let Err(e) = result {
                 feed.post(Update::Closed(e.to_string()));
             }
@@ -329,6 +384,7 @@ impl Session {
         &self,
         previous: &Settings,
         profile: Settings,
+        stop_auto: bool,
     ) -> impl FnOnce() -> Result<()> + use<> {
         let route = self.route.clone();
         let state = self.state.clone();
@@ -336,8 +392,9 @@ impl Session {
         let clips = self.clips.clone();
         let folder_changed =
             previous.clip_folder != profile.clip_folder || previous.recorder != profile.recorder;
-        let turn_off = previous.prefer_auto && !profile.prefer_auto;
+        let turn_off = (stop_auto || previous.prefer_auto) && !profile.prefer_auto;
         move || {
+            ensure!(state.live(), "The lobby has closed.");
             let (group, target) = profile.route()?;
             if folder_changed && let Some(path) = &profile.clip_folder {
                 crate::clips::check_folder(path)?;
@@ -354,22 +411,28 @@ impl Session {
             } else {
                 None
             };
-            profile.save()?;
+            ensure!(state.live(), "The lobby has closed.");
+            profile.save_while(|| state.live())?;
             let mut active = route.lock().unwrap();
+            // The profile is already durable. Never reactivate an old hotkey
+            // or restart sharing if the room closed during the write.
+            if !state.live() {
+                return Ok(());
+            }
             if changed {
                 state
                     .binding_generation
                     .store(generation, Ordering::Release);
             }
             if active.target != target || changed {
-                state.epoch.fetch_add(2, Ordering::AcqRel);
+                state.changed_route();
             }
-            active.target = target;
             if folder_changed {
                 clips.replace_folder(profile.clip_folder);
-            } else if turn_off {
+            } else if active.target != target || turn_off {
                 clips.automatic(false, &[])?;
             }
+            active.target = target;
             if changed {
                 active.group = group;
                 let old = std::mem::replace(&mut active.binding, next);
@@ -385,10 +448,16 @@ impl Session {
     }
 }
 
+fn release_binding(route: &Mutex<Route>) {
+    let binding = route.lock().unwrap().binding.take();
+    drop(binding);
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
         self.state.closed.store(true, Ordering::Release);
         self.clips.close();
+        release_binding(&self.route);
     }
 }
 
@@ -399,20 +468,22 @@ struct Dispatch {
     feed: Feed,
 }
 impl Dispatch {
-    fn event(&self, event: Event) {
+    fn event(&self, event: Event, ticket: Option<usize>) {
         if !self.state.live() {
             return;
         }
         if let Event::Save(_) = event {
-            let Some(epoch) = self.state.ticket() else {
+            let Some(epoch) = ticket.filter(|&t| self.state.ticket() == Some(t)) else {
                 return;
             };
             self.feed.post(Update::Room(event));
-            if self.recorder.busy.swap(true, Ordering::AcqRel)
-                || self.recorder.tx.try_send(epoch).is_err()
-            {
+            if self.recorder.busy.swap(true, Ordering::AcqRel) {
                 self.feed
                     .post(Update::Failed("Recorder is busy. Request skipped.".into()));
+            } else if self.recorder.tx.try_send((epoch, Instant::now())).is_err() {
+                self.recorder.busy.store(false, Ordering::Release);
+                self.feed
+                    .post(Update::Failed("Recorder stopped. Rejoin the lobby.".into()));
             }
             return;
         }
@@ -424,15 +495,17 @@ impl Dispatch {
 // Reserve exactly one in-flight save, including time spent waiting on OBS.
 #[derive(Clone)]
 struct Output {
-    tx: mpsc::SyncSender<usize>,
+    tx: mpsc::SyncSender<(usize, Instant)>,
     busy: Arc<AtomicBool>,
 }
 
 fn start_output(
     route: std::sync::Weak<Mutex<Route>>,
+    lobby: std::sync::Weak<Lobby>,
     state: Arc<State>,
     feed: Feed,
     clips: Clips,
+    trigger: Trigger,
 ) -> Result<Output> {
     let (tx, jobs) = mpsc::sync_channel(1);
     let output = Output {
@@ -443,21 +516,25 @@ fn start_output(
     thread::Builder::new()
         .name("local-recorder".into())
         .spawn(move || {
-            for epoch in jobs {
-                let active = || state.ticket() == Some(epoch);
+            for (epoch, queued) in jobs {
+                let active = || {
+                    state.ticket() == Some(epoch)
+                        && lobby.upgrade().is_some_and(|room| room.is_live())
+                };
                 let Some(route) = route.upgrade() else {
                     break;
                 };
                 let target = route.lock().unwrap().target.clone();
-                if active() {
+                if active() && queued.elapsed() < Duration::from_secs(2) {
                     let capture = clips.capture();
-                    let result = target.trigger_while(active);
+                    let result = trigger(&target, &active);
                     if let Some(capture) = capture {
-                        clips.after_save(capture, active() && result.is_ok());
+                        let confirmed = result.as_ref().ok().and_then(|r| r.confirmed.clone());
+                        clips.after_save(capture, active() && result.is_ok(), confirmed);
                     }
                     if active() {
                         feed.post(match result {
-                            Ok(text) => Update::Message(text),
+                            Ok(outcome) => Update::Message(outcome.message),
                             Err(e) => Update::Failed(format!("{e:#}")),
                         });
                     }
@@ -472,15 +549,164 @@ fn start_output(
 mod tests {
     use super::*;
 
+    #[track_caller]
+    fn wait_until(mut ok: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ok() {
+            assert!(Instant::now() < deadline, "session update timed out");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    // Independent nodes and output workers use real QUIC and WebSocket
+    // clients. Only the discovery store, OBS servers and files are fixtures.
+    #[test]
+    fn eight_sessions_save_once_with_pause_manual_review_and_guest_forwarding() -> Result<()> {
+        use crate::recorder::{Recorder, simulated_obs, simulated_trigger};
+
+        static CALLS: Mutex<Vec<(u16, Instant)>> = Mutex::new(Vec::new());
+        fn record(target: &Target, active: &dyn Fn() -> bool) -> Result<TriggerOutcome> {
+            let Target::Obs(port, _) = target else {
+                unreachable!()
+            };
+            CALLS.lock().unwrap().push((*port, Instant::now()));
+            simulated_trigger(target, active)
+        }
+
+        let _guard = TEST_LOBBIES.lock().unwrap();
+        let mut clients = Vec::new();
+        let mut servers = Vec::new();
+        let mut profiles = Vec::new();
+        let mut directories = Vec::new();
+        let mut invite = None;
+        let mut rosters = Vec::new();
+        for i in 0..8 {
+            let dir = tempfile::tempdir()?;
+            let mut profile = Settings {
+                player: format!("Player{i}"),
+                ..Settings::default()
+            };
+            profile.select(Recorder::Obs);
+            profile.clip_folder = Some(dir.path().to_owned());
+            if i < 7 {
+                let (port, server) = simulated_obs(dir.path().join("round.mp4"));
+                profile.obs_port = port;
+                servers.push(server);
+            }
+            let session = Session::start_with(
+                &egui::Context::default(),
+                profile.clone(),
+                invite.clone(),
+                record,
+            )?;
+            let mut members = vec![];
+            wait_until(|| match session.next_update() {
+                Some(Update::Joined(room)) => {
+                    if invite.is_none() {
+                        invite = Some(room.invite);
+                    }
+                    members = room.members;
+                    true
+                }
+                Some(Update::Closed(reason)) => panic!("{reason}"),
+                _ => false,
+            });
+            rosters.push(members);
+            directories.push(dir);
+            profiles.push(profile);
+            clients.push(session);
+        }
+        wait_until(|| {
+            for (client, roster) in clients.iter().zip(&mut rosters) {
+                while let Some(event) = client.next_update() {
+                    match event {
+                        Update::Room(Event::Members(members)) => *roster = members,
+                        Update::Closed(reason) => panic!("{reason}"),
+                        _ => {}
+                    }
+                }
+            }
+            rosters.iter().all(|r| r.len() == 8 && *r == rosters[0])
+        });
+        clients[7].set_armed(false);
+        assert!(clients[7].command(Action::Clip).is_err());
+        clients[1].clips.automatic(true, &rosters[1])?;
+        let started = Instant::now();
+        thread::scope(|scope| {
+            for client in &clients[..5] {
+                scope.spawn(move || client.command(Action::Clip).unwrap());
+            }
+        });
+        wait_until(|| CALLS.lock().unwrap().len() >= 7);
+        for worker in servers {
+            worker.join().unwrap();
+        }
+        let deadline = Instant::now() + Duration::from_secs(8);
+        wait_until(|| {
+            if Instant::now() > deadline {
+                for (i, s) in clients.iter().enumerate() {
+                    let v = s.clips.view();
+                    eprintln!(
+                        "client {i}: auto={}, queued={}, received={}, sending={}, message={}",
+                        v.automatic, v.queued, v.received, v.sending, v.message
+                    );
+                }
+                panic!("clip review or delivery timed out");
+            }
+            clients.iter().enumerate().all(|(i, s)| {
+                let view = s.clips.view();
+                view.queued == usize::from(i != 1 && i != 7)
+                    && view.received == usize::from(i != 1 && i != 7)
+                    && !view.sending
+            })
+        });
+        let calls = CALLS.lock().unwrap();
+        assert_eq!(calls.len(), 7);
+        for profile in &profiles[..7] {
+            assert_eq!(
+                calls.iter().filter(|(p, _)| *p == profile.obs_port).count(),
+                1
+            );
+        }
+        let timing: Vec<_> = calls
+            .iter()
+            .map(|(_, t)| t.duration_since(started))
+            .collect();
+        eprintln!("loopback request to simulated recorder dispatch: {timing:?}");
+        assert!(!directories[7].path().join("round.mp4").exists());
+        assert_eq!(clients[1].clips.view().queued, 0);
+        assert!(clients[1].clips.view().last_delivery.contains("6 of 7"));
+        drop(clients.pop());
+        wait_until(|| !clients[1].clips.view().automatic);
+        drop(clients.remove(0));
+        for remaining in clients {
+            wait_until(|| matches!(remaining.next_update(), Some(Update::Closed(_))));
+            assert!(!remaining.armed());
+            assert!(remaining.command(Action::Clip).is_err());
+        }
+        Ok(())
+    }
+
     #[test]
     fn closing_or_pausing_invalidates_queued_work() {
         let state = State::default();
         let pending = Command::new(Action::Clip, &state);
         assert!(pending.valid(&state));
         state.set_armed(false);
+        let paused = Instant::now();
         assert!(!pending.valid(&state));
         assert!(Command::new(Action::Lock(true), &state).valid(&state));
         state.set_armed(true);
+        assert!(state.eligible_ticket(paused).is_none());
+        let resumed = state.since.lock().unwrap().unwrap();
+        assert!(state.eligible_ticket(resumed).is_none());
+        assert!(
+            state
+                .eligible_ticket(resumed + Duration::from_micros(1))
+                .is_some()
+        );
+        state.changed_route();
+        assert!(state.eligible_ticket(pending.sent).is_none());
         assert!(!pending.valid(&state));
         let mut stale = Command::new(Action::Clip, &state);
         stale.sent -= Duration::from_secs(2);
@@ -491,6 +717,35 @@ mod tests {
         assert!(!fresh.valid(&state));
         assert!(!Command::new(Action::Lock(false), &state).valid(&state));
     }
+    #[test]
+    fn dispatch_cannot_reauthorize_a_save_from_a_previous_route() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let dispatch = Dispatch {
+            state: Arc::default(),
+            feed: Feed {
+                updates: Arc::default(),
+                ctx: egui::Context::default(),
+            },
+            recorder: Output {
+                tx,
+                busy: Arc::default(),
+            },
+        };
+        let state = &dispatch.state;
+        let before = state.eligible_ticket(Instant::now());
+        state.changed_route();
+        dispatch.event(Event::Save(1), before);
+        let queued = Command::new(Action::Clip, state);
+        state.set_armed(false);
+        state.set_armed(true);
+        dispatch.event(Event::Save(1), queued.epoch);
+        dispatch.event(Event::Save(1), None);
+        assert!(dispatch.feed.updates.lock().unwrap().is_empty());
+        assert!(rx.try_recv().is_err());
+        dispatch.event(Event::Save(1), state.ticket());
+        assert_eq!(Some(rx.try_recv().unwrap().0), state.ticket());
+    }
+
     #[test]
     fn hidden_window_keeps_only_the_latest_state() {
         let feed = Feed {

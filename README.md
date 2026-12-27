@@ -1,5 +1,5 @@
 <p align="center">
-  <strong>Press <kbd>F9</kbd> to save a replay on every player’s PC.</strong><br>
+  <strong>Press <kbd>F9</kbd> to request a replay on every player’s PC.</strong><br>
   ClipSync connects up to eight Windows players. You choose which clips to share.
 </p>
 

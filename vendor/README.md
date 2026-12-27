@@ -1,3 +1,5 @@
 ClipSync uses [Shortroom 0.1.2](https://github.com/peakoshi/shortroom/tree/163efa3e155859a7ec39873e8721d6930fd8ee46) under its [MIT license](shortroom/LICENSE-MIT).
 
-The local changes in `src/room.rs` expose the authenticated connection for an admitted player and allow eight additional bidirectional streams. This keeps file transfers off the room control stream and avoids opening a second listener. The host can also use `kick_peer` to check the selected player's identity and remove them under one lock, even if a slot has since changed hands.
+Local changes in [room.rs](shortroom/src/room.rs) expose admitted connections and allow eight additional bidirectional streams for files. ClipSync validates current recipients, drops stale requests after slot reuse, locks admissions atomically with a kick, and cancels pending joins and replies. Requests and save notices have local deadlines. Lock and membership updates remain ordered. A slow peer cannot keep a stale roster by dropping control updates.
+
+[control.rs](shortroom/src/control.rs) records the first local byte of a frame and bounds incomplete reads. The room validates incoming rosters. These changes keep the Shortroom wire format intact. Run the separate library tests with `cargo test --release --manifest-path vendor/shortroom/Cargo.toml`.

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use crate::code::{self, MemoryStore, RoomCode};
+use crate::code::{self, MemoryStore, RoomCode, ShortStore};
 use crate::control::{self, Compat, MAX_JSON, Message, Refusal};
 use crate::room::{
     BROADCAST, CountsSnapshot, Datagram, End, GuestEvent, GuestRoom, HOST_SLOT, Hello, HostConfig,
@@ -767,6 +767,66 @@ fn oversized_json_messages_are_rejected_without_disconnecting_guests() {
 }
 
 #[test]
+fn delayed_writer_skips_expired_frames_but_preserves_state_and_fresh_actions() {
+    use crate::control::Frame;
+    use tokio::sync::mpsc;
+
+    let host_node = node(None);
+    let room = host(&host_node, 2);
+    let guest = join(&node(None), &room, &host_node, "Guest");
+    let host_conn = room.guest_connection(guest.slot()).unwrap();
+    let guest_conn = guest.host_connection();
+    // Use an independent stream over the real connection, with the same
+    // writer as room control. Start draining only after both saves expired.
+    let (tx, rx) = mpsc::channel(4);
+    let (_fallback, fallback_rx) = mpsc::channel(1);
+    let enqueue = |message: &Message, deadline| {
+        let frame = Frame::Encoded(control::encode_message(message).unwrap(), deadline);
+        tx.try_send(frame).unwrap();
+    };
+    let stale = Some(Instant::now());
+    enqueue(
+        &Message::Request {
+            id: 1,
+            body: json!("save"),
+        },
+        stale,
+    );
+    enqueue(
+        &Message::Notice {
+            body: json!({"id": 1, "from": 2}),
+        },
+        stale,
+    );
+    let lock = Message::Notice {
+        body: json!({"locked": true}),
+    };
+    let fresh = Message::Notice {
+        body: json!({"id": 2, "from": 1}),
+    };
+    enqueue(&lock, None);
+    enqueue(&fresh, Some(Instant::now() + WAIT));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (output, _input) = guest_conn.open_bi().await.unwrap();
+        let read = async {
+            let (_output, mut input) = host_conn.accept_bi().await.unwrap();
+            for expected in [lock, fresh] {
+                let (frame, _, _) = control::read(&mut input).await.unwrap();
+                assert_eq!(frame, Frame::Message(expected));
+            }
+        };
+        tokio::select! {
+            () = crate::room::write_frames(output, rx, fallback_rx) => panic!("writer stopped"),
+            result = tokio::time::timeout(WAIT, read) => result.unwrap(),
+        }
+    });
+}
+
+#[test]
 fn invalid_host_frame_ends_the_guest_room_as_lost() {
     let host_node = node(None);
     let room = host(&host_node, 2);
@@ -784,6 +844,62 @@ fn invalid_host_frame_ends_the_guest_room_as_lost() {
     assert_eq!(ended(&guest), End::Lost);
     assert_eq!(guest.ended(), Some(End::Lost));
     left(&room, slot);
+}
+
+#[test]
+fn malformed_rosters_cannot_replace_authenticated_members() {
+    let host_node = node(None);
+    let room = host(&host_node, 3);
+    let guest_node = node(None);
+    for case in 0..5 {
+        let guest = join(&guest_node, &room, &host_node, "Guest");
+        let slot = joined(&room);
+        let original = guest.roster();
+        let mut members = original.clone();
+        match case {
+            0 => members[1].slot = HOST_SLOT,
+            1 => members[1].peer = members[0].peer.clone(),
+            2 => members.swap(0, 1),
+            3 => members[0].peer = "not a peer".into(),
+            _ => {
+                members[1].peer =
+                    crate::peer_text(iroh::SecretKey::from_bytes(&[5; 32]).public().as_bytes());
+            }
+        }
+        if case == 2 {
+            // Same valid identities, but swapped slot assignments.
+            members[0].slot = HOST_SLOT;
+            members[1].slot = slot;
+        }
+        assert!(room.send_message(slot, Message::Roster { members }));
+        assert_eq!(ended(&guest), End::Lost);
+        assert!(!guest.is_live());
+        assert_eq!(guest.roster(), original);
+        left(&room, slot);
+    }
+}
+
+#[test]
+fn canceled_discovery_never_starts_and_an_offline_dial_stops_promptly() {
+    let host_node = node(None);
+    let guest_node = node(None);
+    let discovery = guest_node.discovery_while(&|| false);
+    assert!(matches!(discovery.resolve([0; 32]), Err(Error::Stopped)));
+    assert!(matches!(
+        discovery.publish([0; 32], String::new()),
+        Err(Error::Stopped)
+    ));
+    let code = RoomCode::new(host_node.id()).unwrap();
+    let opts = join_options(&host_node);
+    let started = Instant::now();
+    let result = guest_node.join_while(&code, &hello("Guest"), &opts, || {
+        started.elapsed() < Duration::from_millis(150)
+    });
+    assert!(matches!(result, Err(JoinError::Stopped)));
+    assert!(started.elapsed() < Duration::from_secs(2));
+    let room = host(&host_node, 2);
+    let guest = join(&guest_node, &room, &host_node, "Guest");
+    assert!(guest.is_live());
 }
 
 #[test]
@@ -808,6 +924,13 @@ fn requests_notices_and_generation_isolation() {
     let old = Arc::new(join(&old_node, &room, &host_node, "Guest"));
     assert_eq!(joined(&room), 2);
 
+    // A request already out of time must never reach the host before the
+    // first fresh one, even when the writer runs immediately.
+    assert!(
+        old.request(json!({"op": "expired"}), Duration::ZERO)
+            .is_err()
+    );
+
     let old_call = {
         let old = Arc::clone(&old);
         thread::spawn(move || old.request(json!({"op": "old"}), WAIT))
@@ -829,6 +952,8 @@ fn requests_notices_and_generation_isolation() {
     let (current, _) = next_request(&room, "current");
     assert!(!room.request_current(&retired));
     assert!(room.request_current(&current));
+    assert!(!room.broadcast_checked(Some(&retired), None, &json!("retired")));
+    assert!(!room.broadcast_checked(Some(&current), Some(Instant::now()), &json!("expired")));
     assert!(!room.reply(&retired, json!({"answer": "stale"})));
     assert!(room.reply(&current, json!({"answer": "current"})));
     assert_eq!(

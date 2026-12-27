@@ -5,11 +5,14 @@ use crate::shortcut::Shortcut;
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 use windows_sys::Win32::{
     Foundation::{CloseHandle, ERROR_NO_MORE_FILES, GetLastError, INVALID_HANDLE_VALUE},
-    System::Diagnostics::ToolHelp::*,
+    Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT},
+    System::{Diagnostics::ToolHelp::*, RemoteDesktop::ProcessIdToSessionId},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,17 +56,17 @@ impl Recorder {
 
     pub fn default_key(self) -> &'static str {
         match self {
-            Self::Nvidia => "Alt+Shift+F10",
             Self::Discord => "Alt+C",
             Self::Medal => "F8",
-            Self::Obs | Self::Moments | Self::Other => "",
+            // NVIDIA shortcuts vary. A guessed save key may turn replay off.
+            Self::Nvidia | Self::Obs | Self::Moments | Self::Other => "",
         }
     }
 
     pub fn hint(self) -> &'static str {
         match self {
             Self::Nvidia => {
-                "Enable Instant Replay and check the save shortcut in the NVIDIA overlay. Some versions use Alt+F10."
+                "Enable Instant Replay in the Alt+Z overlay. Check the Save key. The toggle key can turn replay off."
             }
             Self::Medal => {
                 "Select Clips mode in Medal. Full Session mode creates a bookmark instead."
@@ -74,7 +77,9 @@ impl Recorder {
             Self::Obs => {
                 "Start Replay Buffer in OBS. Under Tools → WebSocket Server Settings, enable the server and authentication."
             }
-            Self::Moments => "In SteelSeries GG, enable Moments and check its capture shortcut.",
+            Self::Moments => {
+                "Enable Moments in SteelSeries GG. Check the clip key under Settings → Shortcuts."
+            }
             Self::Other => {
                 "Use a recorder with a global save shortcut. Keep it running with instant replay enabled."
             }
@@ -139,22 +144,33 @@ impl Recorder {
 
 // All supported executables have ASCII basenames. Compare them in place,
 // without allocating a String for every process or retaining process names.
-fn mark_running(found: &mut [bool; 6], file: &[u16]) {
+fn mark_running(found: &mut [bool; 6], file: &[u16], same_session: impl FnOnce() -> bool) {
     for app in APPS {
         let active = &mut found[app as usize];
-        if !*active {
-            *active = app.executables().iter().any(|name| {
+        if !*active
+            && app.executables().iter().any(|name| {
                 name.len() == file.len()
                     && name.bytes().zip(file).all(|(byte, &unit)| {
                         u8::try_from(unit).is_ok_and(|b| b.eq_ignore_ascii_case(&byte))
                     })
-            });
+            })
+        {
+            // A snapshot includes other signed-in users and background services.
+            // Query the session only for matching executables.
+            *active = same_session();
+            break;
         }
     }
 }
 
+fn session_id(pid: u32) -> Option<u32> {
+    let mut id = 0;
+    (unsafe { ProcessIdToSessionId(pid, &mut id) } != 0).then_some(id)
+}
+
 fn running() -> Result<[bool; 6]> {
     let mut found = [false; 6];
+    let session = session_id(std::process::id()).context("Couldn’t check your Windows session.")?;
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         ensure!(
@@ -172,7 +188,9 @@ fn running() -> Result<[bool; 6]> {
                 .iter()
                 .position(|&x| x == 0)
                 .unwrap_or(item.szExeFile.len());
-            mark_running(&mut found, &item.szExeFile[..end]);
+            mark_running(&mut found, &item.szExeFile[..end], || {
+                session_id(item.th32ProcessID) == Some(session)
+            });
             next = Process32NextW(snap, &mut item);
         }
         let end = GetLastError();
@@ -199,11 +217,14 @@ fn statuses(active: [bool; 6], local: Option<&Path>, programs: &[PathBuf]) -> [S
 
 pub fn try_detect() -> Result<[Status; 6]> {
     let active = running()?;
-    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let local = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|p| crate::clips::local_path(p));
     let programs = ["ProgramFiles", "ProgramFiles(x86)"]
         .into_iter()
         .filter_map(std::env::var_os)
         .map(PathBuf::from)
+        .filter(|p| crate::clips::local_path(p))
         .collect::<Vec<_>>();
     Ok(statuses(active, local.as_deref(), &programs))
 }
@@ -246,6 +267,8 @@ impl Default for Settings {
 }
 
 impl Settings {
+    const LIMIT: usize = 8192;
+
     pub fn select(&mut self, app: Recorder) {
         if self.recorder != Some(app) {
             self.recorder = Some(app);
@@ -264,7 +287,12 @@ impl Settings {
             ensure!(self.obs_port > 0, "Enter a valid OBS port.");
             Target::Obs(self.obs_port, self.password.clone())
         } else {
+            ensure!(
+                app != Recorder::Nvidia || !self.key.trim().is_empty(),
+                "Open Alt+Z and enter the shortcut listed for Save under Instant Replay."
+            );
             let save: Shortcut = self.key.parse()?;
+            save.check_save()?;
             ensure!(
                 group != save,
                 "Use different shortcuts for the group and recorder."
@@ -277,41 +305,74 @@ impl Settings {
     fn path() -> Result<PathBuf> {
         let dir = std::env::var_os("LOCALAPPDATA").context("Local app data is unavailable.")?;
         let dir = PathBuf::from(dir);
-        ensure!(dir.is_absolute(), "Local app data is unavailable.");
+        ensure!(Self::valid_folder(&dir), "Local app data is unavailable.");
         Ok(dir.join("ClipSync").join("settings.json"))
     }
 
+    fn regular(info: &std::fs::Metadata) -> bool {
+        info.is_file() && info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+    }
+
     fn read(path: &Path) -> Option<Vec<u8>> {
+        if !crate::clips::local_path(path) {
+            return None;
+        }
+        let _dir = crate::clips::pin_folder(path.parent()?).ok()?;
+        Self::read_pinned(path).ok().flatten()
+    }
+
+    fn read_pinned(path: &Path) -> Result<Option<Vec<u8>>> {
         // Even a corrupted settings file can only consume a few KiB during startup.
-        const LIMIT: u64 = 8192;
-        let mut bytes = vec![];
-        std::fs::File::open(path)
-            .ok()?
-            .take(LIMIT + 1)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        (bytes.len() <= LIMIT as usize).then_some(bytes)
+        let file = std::fs::File::options()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        ensure!(
+            Self::regular(&file.metadata()?),
+            "Settings must use a regular file."
+        );
+        let mut bytes = Vec::new();
+        file.take(Self::LIMIT as u64 + 1).read_to_end(&mut bytes)?;
+        Ok((bytes.len() <= Self::LIMIT).then_some(bytes))
     }
 
     fn load_from(path: &Path) -> Option<Self> {
         let mut settings: Self = serde_json::from_slice(&Self::read(path)?).ok()?;
+        // Recover the rest of a valid profile without using an unsafe path or
+        // showing a name the lobby would reject.
+        settings.player = crate::lobby::nickname(&settings.player)
+            .unwrap_or_default()
+            .into();
+        settings.clip_folder = settings.clip_folder.filter(|p| Self::valid_folder(p));
+        settings.normalized().ok()
+    }
+
+    fn valid_folder(path: &Path) -> bool {
+        path.parent().is_some() && crate::clips::local_path(path)
+    }
+
+    fn normalized(mut self) -> Result<Self> {
         // Never open the lobby page with an unusable or conflicting shortcut.
-        let (group, target) = settings.route().ok()?;
-        settings.group = group.to_string();
-        settings.key = match target {
+        let (group, target) = self.route()?;
+        self.group = group.to_string();
+        self.key = match target {
             Target::Keys(_, key) => key.to_string(),
             Target::Obs(..) => String::new(),
         };
-        if settings.player.chars().count() > 18 || settings.player.chars().any(char::is_control) {
-            settings.player.clear();
+        if let Some(folder) = &self.clip_folder {
+            ensure!(
+                Self::valid_folder(folder),
+                "Choose a local recorder folder."
+            );
         }
-        if settings.clip_folder.is_none() {
-            settings.prefer_auto = false;
-        }
-        Some(settings)
+        self.prefer_auto &= self.recorder == Some(Recorder::Obs) && self.clip_folder.is_some();
+        Ok(self)
     }
 
     pub fn load() -> Self {
+        if cfg!(test) {
+            return Self::default();
+        }
         Self::path()
             .ok()
             .and_then(|path| Self::load_from(&path))
@@ -319,37 +380,84 @@ impl Settings {
     }
 
     pub fn save(&self) -> Result<()> {
-        self.route()?;
+        self.save_while(|| true)
+    }
+
+    pub(crate) fn save_while(&self, active: impl FnOnce() -> bool) -> Result<()> {
+        let bytes = self.serialized()?;
+        // A cancelled join may still be unwinding while a newer profile is
+        // saved. Serialize the entire read/compare/replace and recheck the
+        // owner under that lock so an old worker can't overwrite a new save.
+        static WRITER: Mutex<()> = Mutex::new(());
+        let _writer = WRITER.lock().unwrap();
+        ensure!(active(), "The lobby has closed.");
         // Simulated UI clicks must never modify the signed-in player's profile.
         if cfg!(test) {
             return Ok(());
         }
-        self.save_to(&Self::path()?).map_err(|_| {
+        Self::replace(&Self::path()?, &bytes).map_err(|_| {
             anyhow!("Couldn’t save ClipSync settings. Check your local app data permissions.")
         })
     }
 
+    fn serialized(&self) -> Result<Vec<u8>> {
+        let mut settings = self.clone().normalized()?;
+        if !settings.player.is_empty() {
+            settings.player = crate::lobby::nickname(&settings.player)?.into();
+        }
+        let bytes = serde_json::to_vec_pretty(&settings)?;
+        ensure!(
+            bytes.len() <= Self::LIMIT,
+            "Settings are too large. Choose a shorter recorder folder path."
+        );
+        Ok(bytes)
+    }
+
+    #[cfg(test)]
     fn save_to(&self, path: &Path) -> Result<()> {
-        let bytes = serde_json::to_vec_pretty(self)?;
-        if Self::read(path).as_deref() == Some(bytes.as_slice()) {
-            return Ok(());
-        }
+        Self::replace(path, &self.serialized()?)
+    }
+
+    fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
+        ensure!(
+            crate::clips::local_path(path),
+            "Choose a local settings file."
+        );
         let dir = path.parent().context("Missing settings directory.")?;
-        std::fs::create_dir_all(dir)?;
-        // Replace the previous file only after the new JSON is complete.
-        let pending = path.with_extension(format!("{}.tmp", unique_suffix()));
-        let mut file = std::fs::File::create_new(&pending)?;
-        let written = file.write_all(&bytes);
-        drop(file);
-        let result = written.and_then(|_| std::fs::rename(&pending, path));
-        if result.is_err() {
-            let _ = std::fs::remove_file(pending);
+        let _dir = match crate::clips::pin_folder(dir) {
+            Ok(guard) => guard,
+            Err(_) => {
+                let base = dir.parent().context("Missing app data directory.")?;
+                let _root = crate::clips::pin_folder(base)?;
+                match std::fs::create_dir(dir) {
+                    Ok(()) => (),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+                    Err(e) => return Err(e.into()),
+                }
+                crate::clips::pin_folder(dir)?
+            }
+        };
+        match std::fs::symlink_metadata(path) {
+            Ok(info) => {
+                ensure!(Self::regular(&info), "Settings must use a regular file.");
+                if Self::read_pinned(path)?.as_deref() == Some(bytes) {
+                    return Ok(());
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
         }
-        result?;
+        // Keep the old profile on any error, including a failed flush. The
+        // temporary file stays on the same volume and is cleaned up on drop.
+        let mut pending = tempfile::NamedTempFile::new_in(dir)?;
+        pending.write_all(bytes)?;
+        pending.as_file().sync_all()?;
+        pending.persist(path)?;
         Ok(())
     }
 }
 
+#[cfg(test)]
 fn unique_suffix() -> String {
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -365,73 +473,65 @@ pub enum Target {
 }
 
 impl Target {
-    pub fn trigger(&self) -> Result<String> {
-        self.trigger_while(|| true)
-    }
-
-    pub fn trigger_while(&self, active: impl Fn() -> bool) -> Result<String> {
+    pub fn trigger_while(&self, active: impl Fn() -> bool) -> Result<TriggerOutcome> {
         ensure!(
             !cfg!(test),
             "Recorder output is disabled during automated UI tests."
         );
+        // A setup test, a new lobby and a previous worker winding down must
+        // never inject overlapping chords or consume the same OBS save event.
+        static OUTPUT: Mutex<()> = Mutex::new(());
+        let _guard = OUTPUT
+            .try_lock()
+            .map_err(|_| anyhow!("Recorder is busy. Request skipped."))?;
         ensure!(active(), "Clip request cancelled.");
         match self {
             Self::Keys(app, key) => {
                 // A recorder may close, or a lobby may be paused, while
                 // waiting for the player to release a held modifier.
-                key.send(|| {
+                key.send(active, || {
                     if *app != Recorder::Other {
                         ensure!(
                             running()?[*app as usize],
-                            "{} isn't running. No shortcut sent.",
+                            "Couldn't verify {} in your Windows session. No shortcut sent.",
                             app.name()
                         );
                     }
-                    ensure!(active(), "Clip request cancelled.");
                     Ok(())
                 })?;
-                Ok(format!("{key} sent. Check {} for the clip.", app.name()))
+                Ok(TriggerOutcome {
+                    message: format!("{key} sent. Check {} for the clip.", app.name()),
+                    confirmed: None,
+                })
             }
             Self::Obs(port, password) => {
                 let rt = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()?;
-                rt.block_on(obs_save(*port, password, active, Duration::from_secs(5)))
+                rt.block_on(replay::save(
+                    *port,
+                    password,
+                    active,
+                    Duration::from_secs(5),
+                ))
             }
         }
     }
 }
 
-async fn obs_save(
-    port: u16,
-    password: &str,
-    active: impl Fn() -> bool,
-    timeout: Duration,
-) -> Result<String> {
-    tokio::time::timeout(timeout, async {
-        let client = replay::connect(port, password, false).await.map_err(|_| {
-            anyhow!("Cannot connect to OBS. Check the WebSocket server, port and password.")
-        })?;
-        let replay = client.replay_buffer();
-        ensure!(
-            replay
-                .status()
-                .await
-                .map_err(|_| anyhow!("Cannot check the OBS replay buffer."))?,
-            "Start Replay Buffer in OBS first."
-        );
-        ensure!(active(), "Clip request cancelled.");
-        replay.save().await.map_err(|_| {
-            anyhow!("OBS did not confirm the save request. Check your recording folder.")
-        })?;
-        Ok("OBS accepted the save request.".into())
-    })
-    .await
-    .context("OBS timed out. Check its local WebSocket server.")?
+#[derive(Debug)]
+pub struct TriggerOutcome {
+    pub message: String,
+    // Recorder-reported path only. Sharing separately verifies the selected
+    // folder, freshness, uniqueness and file before making any use of it.
+    pub confirmed: Option<PathBuf>,
 }
 
 #[cfg(test)]
 mod obs_tests;
+
+#[cfg(test)]
+pub(crate) use obs_tests::{simulated_obs, simulated_trigger};
 
 #[cfg(test)]
 mod tests;

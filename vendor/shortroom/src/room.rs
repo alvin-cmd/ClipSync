@@ -17,7 +17,7 @@ use iroh::endpoint::{
     SendDatagramError, SendStream, presets,
 };
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl};
-use tokio::sync::{Semaphore, mpsc, watch};
+use tokio::sync::{Semaphore, mpsc};
 use url::Url;
 
 use crate::code::{RoomCode, ShortStore};
@@ -99,6 +99,7 @@ pub struct RequestToken {
     slot: u8,
     generation: u64,
     id: u64,
+    received: Instant,
 }
 
 impl RequestToken {
@@ -110,6 +111,12 @@ impl RequestToken {
     #[must_use]
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Local time at which this request became available to the host.
+    #[must_use]
+    pub fn received_at(&self) -> Instant {
+        self.received
     }
 }
 
@@ -534,21 +541,21 @@ impl HostEventQueue {
 
 #[derive(Default)]
 struct GuestEventQueueInner {
-    items: VecDeque<(GuestEvent, usize)>,
+    items: VecDeque<(GuestEvent, usize, Instant)>,
     bytes: usize,
     terminal: Option<End>,
     terminal_delivered: bool,
 }
 
 impl GuestEventQueueInner {
-    fn pop(&mut self) -> Option<GuestEvent> {
-        if let Some((event, bytes)) = self.items.pop_front() {
+    fn pop(&mut self) -> Option<(GuestEvent, Instant)> {
+        if let Some((event, bytes, received)) = self.items.pop_front() {
             self.bytes -= bytes;
-            return Some(event);
+            return Some((event, received));
         }
         if let Some(end) = self.terminal.take() {
             self.terminal_delivered = true;
-            return Some(GuestEvent::Ended(end));
+            return Some((GuestEvent::Ended(end), Instant::now()));
         }
         None
     }
@@ -563,13 +570,13 @@ struct GuestEventQueue {
 }
 
 impl GuestEventQueue {
-    fn push(&self, event: GuestEvent, frame_bytes: usize, counts: &Counts) {
+    fn push(&self, event: GuestEvent, frame_bytes: usize, received: Instant, counts: &Counts) {
         let mut queue = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if queue.items.len() < EVENT_QUEUE
             && queue.bytes.saturating_add(frame_bytes) <= MAX_GUEST_EVENT_BYTES
         {
             queue.bytes += frame_bytes;
-            queue.items.push_back((event, frame_bytes));
+            queue.items.push_back((event, frame_bytes, received));
             self.ready.notify_one();
         } else {
             Counts::bump(&counts.events_dropped);
@@ -589,9 +596,10 @@ impl GuestEventQueue {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .pop()
+            .map(|(event, _)| event)
     }
 
-    fn pop_timeout(&self, timeout: Duration) -> Option<GuestEvent> {
+    fn pop_timeout(&self, timeout: Duration) -> Option<(GuestEvent, Instant)> {
         let mut queue = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(event) = queue.pop() {
             return Some(event);
@@ -706,8 +714,11 @@ fn endpoint_builder(
         .datagram_receive_buffer_size(Some(32 * 1024))
         .datagram_send_buffer_size(32 * 1024)
         .stream_receive_window((128_u32 * 1024).into())
-        .receive_window((128_u32 * 1024).into())
-        .send_window(128 * 1024)
+        // A paused or stalled file reader must not consume all connection
+        // credit and prevent the control stream from delivering a save.
+        // Reserve a full window for each bidi stream in both directions.
+        .receive_window((18_u32 * 128 * 1024).into())
+        .send_window(1024 * 1024)
         .enable_segmentation_offload(crate::host::segmentation_offload(crate::host::WINDOWS))
         .build();
     let mut builder = builder.alpns(vec![alpn.to_vec()]).transport_config(config);
@@ -842,7 +853,8 @@ impl Node {
                 if let Some(host) = host
                     && let Ok(permit) = Arc::clone(&host.handshakes).try_acquire_owned()
                 {
-                    tokio::spawn(serve_guest(host, incoming, permit));
+                    let admission = host.lock().admission();
+                    tokio::spawn(serve_guest(host, incoming, permit, admission));
                 } else {
                     incoming.refuse();
                 }
@@ -891,10 +903,12 @@ impl Node {
         let (outgoing, outgoing_rx) = mpsc::channel(DELIVER_QUEUE);
         let shared = Arc::new(HostShared {
             code,
+            peer_text: crate::peer_text(&code.host),
             compat: config.compat,
             capacity: config.capacity,
             state: Mutex::new(HostState {
                 open: true,
+                admission_epoch: 0,
                 name: clean_name(&config.name),
                 members: BTreeMap::new(),
                 reserved: BTreeMap::new(),
@@ -924,6 +938,20 @@ impl Node {
         hello: &Hello,
         options: &JoinOptions,
     ) -> Result<GuestRoom, JoinError> {
+        self.join_while(code, hello, options, || true)
+    }
+
+    /// Cancel an outstanding dial promptly when the calling application leaves.
+    pub fn join_while(
+        &self,
+        code: &RoomCode,
+        hello: &Hello,
+        options: &JoinOptions,
+        active: impl Fn() -> bool,
+    ) -> Result<GuestRoom, JoinError> {
+        if !active() {
+            return Err(JoinError::Stopped);
+        }
         if code.host == self.inner.id {
             return Err(JoinError::Unreachable);
         }
@@ -951,16 +979,32 @@ impl Node {
         // Spawn on the node's own runtime and wait via sync channel so calling inside another
         // Tokio runtime never panics with nested `block_on`.
         let (done_tx, done_rx) = sync::sync_channel(1);
-        self.inner.handle.spawn(async move {
+        let task = self.inner.handle.spawn(async move {
             let _ =
                 done_tx.send(join_handshake(endpoint, alpn, address, hello_bytes, deadline).await);
         });
 
-        let (connection, send, recv, slot, compat, roster) =
-            done_rx.recv().map_err(|_| JoinError::Stopped)??;
+        let (connection, send, recv, slot, compat, mut roster) = loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                task.abort();
+                return Err(JoinError::Unreachable);
+            }
+            if !active() {
+                task.abort();
+                return Err(JoinError::Stopped);
+            }
+            match done_rx.recv_timeout(left.min(Duration::from_millis(100))) {
+                Ok(result) => break result?,
+                Err(sync::RecvTimeoutError::Disconnected) => return Err(JoinError::Stopped),
+                Err(sync::RecvTimeoutError::Timeout) => {}
+            }
+        };
 
-        if !(HOST_SLOT + 1..=MAX_SLOTS).contains(&slot) {
-            connection.close(close::INVALID.into(), b"invalid slot");
+        let peer = crate::peer_text(&self.inner.id);
+        let host = crate::peer_text(&code.host);
+        if !valid_roster(&mut roster, slot, &peer, &host) {
+            connection.close(close::INVALID.into(), b"invalid roster");
             return Err(JoinError::Broken);
         }
         if let Some(refusal) = hello.compat.refusal(&compat) {
@@ -972,9 +1016,11 @@ impl Node {
         let (outgoing, outgoing_rx) = mpsc::channel(DELIVER_QUEUE);
         let shared = Arc::new(GuestShared {
             slot,
+            peer,
+            host,
             compat,
             connection: connection.clone(),
-            roster: Mutex::new(roster),
+            roster: Mutex::new(roster.into_iter().map(|m| (m, Instant::now())).collect()),
             ended: Mutex::new(None),
             pending: Mutex::new(BTreeMap::new()),
             next_id: AtomicU64::new(1),
@@ -999,7 +1045,15 @@ impl Node {
         })
     }
 
-    fn short(&self, work: short::Work) -> Result<Option<String>, Error> {
+    /// Abort a pending short-code lookup or publication if the user cancels.
+    pub fn discovery_while<'a>(&'a self, active: &'a dyn Fn() -> bool) -> impl ShortStore + 'a {
+        Discovery { node: self, active }
+    }
+
+    fn short(&self, work: short::Work, active: &dyn Fn() -> bool) -> Result<Option<String>, Error> {
+        if !active() {
+            return Err(Error::Stopped);
+        }
         let dns = self
             .inner
             .endpoint
@@ -1012,23 +1066,53 @@ impl Node {
             dns,
         );
         let (reply, answer) = sync::sync_channel(1);
-        self.inner
+        let task = self
+            .inner
             .handle
             .spawn(short::run(client, short::Job { work, reply }));
-        answer
-            .recv_timeout(short::LIMIT + Duration::from_secs(1))
-            .map_err(|_| Error::ShortStore("no answer".into()))?
-            .map_err(Error::ShortStore)
+        let deadline = Instant::now() + short::LIMIT + Duration::from_secs(1);
+        loop {
+            match answer.recv_timeout(Duration::from_millis(100)) {
+                Ok(result) => return result.map_err(Error::ShortStore),
+                Err(sync::RecvTimeoutError::Disconnected) => return Err(Error::Stopped),
+                Err(sync::RecvTimeoutError::Timeout) => {}
+            }
+            if !active() {
+                task.abort();
+                return Err(Error::Stopped);
+            }
+            if Instant::now() >= deadline {
+                task.abort();
+                return Err(Error::ShortStore("no answer".into()));
+            }
+        }
+    }
+}
+
+struct Discovery<'a> {
+    node: &'a Node,
+    active: &'a dyn Fn() -> bool,
+}
+
+impl ShortStore for Discovery<'_> {
+    fn publish(&self, seed: [u8; 32], value: String) -> Result<(), Error> {
+        self.node
+            .short(short::Work::Publish { seed, value }, self.active)
+            .map(|_| ())
+    }
+
+    fn resolve(&self, seed: [u8; 32]) -> Result<Option<String>, Error> {
+        self.node.short(short::Work::Resolve { seed }, self.active)
     }
 }
 
 impl ShortStore for Node {
     fn publish(&self, seed: [u8; 32], value: String) -> Result<(), Error> {
-        self.short(short::Work::Publish { seed, value }).map(|_| ())
+        self.discovery_while(&|| true).publish(seed, value)
     }
 
     fn resolve(&self, seed: [u8; 32]) -> Result<Option<String>, Error> {
-        self.short(short::Work::Resolve { seed })
+        self.discovery_while(&|| true).resolve(seed)
     }
 }
 
@@ -1038,6 +1122,33 @@ fn clean_name(name: &str) -> String {
         .filter(|c| !c.is_control())
         .take(MAX_NAME)
         .collect()
+}
+
+// Validate the transport identities before exposing a roster to applications.
+// In particular, a host cannot substitute a different identity for this guest.
+fn valid_roster(members: &mut [Member], slot: u8, peer: &str, host: &str) -> bool {
+    if !(HOST_SLOT + 1..=MAX_SLOTS).contains(&slot)
+        || !(2..=usize::from(MAX_SLOTS)).contains(&members.len())
+    {
+        return false;
+    }
+    members.sort_unstable_by_key(|m| m.slot);
+    let mut found = false;
+    for (i, m) in members.iter().enumerate() {
+        if !(HOST_SLOT..=MAX_SLOTS).contains(&m.slot)
+            || m.name.chars().count() > MAX_NAME
+            || m.peer.len() != 64
+            || m.peer.as_bytes().iter().any(u8::is_ascii_uppercase)
+            || crate::parse_peer(&m.peer).is_none()
+            || members[..i]
+                .iter()
+                .any(|other| other.slot == m.slot || other.peer == m.peer)
+        {
+            return false;
+        }
+        found |= m.slot == slot && m.peer == peer;
+    }
+    found && members[0].slot == HOST_SLOT && members[0].peer == host
 }
 
 fn clean_reason(text: &str) -> String {
@@ -1071,10 +1182,11 @@ async fn join_handshake(
     let connection = dial(&endpoint, &alpn, address, deadline).await?;
     let opened = tokio::time::timeout_at(deadline.into(), async {
         let (mut send, mut recv) = connection.open_bi().await.map_err(|_| JoinError::Broken)?;
-        control::write(&mut send, Frame::Encoded(hello_bytes))
+        send.set_priority(10).map_err(|_| JoinError::Broken)?;
+        control::write(&mut send, Frame::Encoded(hello_bytes, None))
             .await
             .map_err(|_| JoinError::Broken)?;
-        let (first, _) = control::read(&mut recv)
+        let (first, _, _) = control::read(&mut recv)
             .await
             .map_err(|_| JoinError::Broken)?;
         Ok::<_, JoinError>((send, recv, first))
@@ -1198,6 +1310,7 @@ fn queue_datagram(connection: &Connection, bytes: Bytes) -> Result<bool, SendDat
 
 struct HostShared {
     code: RoomCode,
+    peer_text: String,
     compat: Compat,
     capacity: u8,
     // Lock order invariant: acquire `state` before `events` when emitting membership transitions.
@@ -1210,6 +1323,7 @@ struct HostShared {
 
 struct HostState {
     open: bool,
+    admission_epoch: u64,
     name: String,
     members: BTreeMap<u8, Joined>,
     reserved: BTreeMap<PeerId, u8>,
@@ -1219,12 +1333,51 @@ struct HostState {
 
 struct Joined {
     peer: PeerId,
+    peer_text: String,
     name: String,
     connection: Connection,
     control: mpsc::Sender<Frame>,
     fallback: mpsc::Sender<Frame>,
-    roster: watch::Sender<Option<Bytes>>,
     generation: u64,
+}
+
+impl HostState {
+    fn admission(&self) -> Option<u64> {
+        self.open.then_some(self.admission_epoch)
+    }
+
+    fn set_open(&mut self, open: bool) {
+        if self.open && !open {
+            // A handshake that predates a lock may not slip through after
+            // an unlock, even if its Hello was delayed on the network.
+            self.admission_epoch = self.admission_epoch.wrapping_add(1);
+        }
+        self.open = open;
+    }
+
+    fn current(&self, request: &RequestToken) -> Option<&Joined> {
+        self.members.get(&request.slot).filter(|member| {
+            member.generation == request.generation && member.connection.close_reason().is_none()
+        })
+    }
+}
+
+impl Joined {
+    // Roster changes and notices use the same FIFO. Dropping either silently
+    // could attribute a save to a new occupant of a reused slot.
+    fn push_control(&self, frame: &Bytes, deadline: Option<Instant>) -> bool {
+        if self
+            .control
+            .try_send(Frame::Encoded(frame.clone(), deadline))
+            .is_ok()
+        {
+            true
+        } else {
+            self.connection
+                .close(close::BYE.into(), b"control queue full");
+            false
+        }
+    }
 }
 
 impl HostShared {
@@ -1237,12 +1390,12 @@ impl HostShared {
         members.push(Member {
             slot: HOST_SLOT,
             name: state.name.clone(),
-            peer: crate::peer_text(&self.code.host),
+            peer: self.peer_text.clone(),
         });
         members.extend(state.members.iter().map(|(&slot, joined)| Member {
             slot,
             name: joined.name.clone(),
-            peer: crate::peer_text(&joined.peer),
+            peer: joined.peer_text.clone(),
         }));
         members
     }
@@ -1255,7 +1408,7 @@ impl HostShared {
         };
         for (&slot, joined) in &state.members {
             if Some(slot) != except {
-                joined.roster.send_replace(Some(encoded.clone()));
+                joined.push_control(&encoded, None);
             }
         }
     }
@@ -1267,7 +1420,7 @@ impl HostShared {
         connection: &Connection,
         control: &mpsc::Sender<Frame>,
         fallback: &mpsc::Sender<Frame>,
-        roster_tx: watch::Sender<Option<Bytes>>,
+        admission: Option<u64>,
     ) -> Result<(u8, u64, Vec<Member>), Refusal> {
         let Message::Hello {
             proto,
@@ -1290,7 +1443,7 @@ impl HostShared {
         }
 
         let mut state = self.lock();
-        if !state.open {
+        if admission != Some(state.admission_epoch) || !state.open {
             return Err(Refusal::Closed);
         }
         if state.banned.contains(&peer) {
@@ -1332,11 +1485,11 @@ impl HostShared {
             slot,
             Joined {
                 peer,
+                peer_text: crate::peer_text(&peer),
                 name: name.clone(),
                 connection: connection.clone(),
                 control: control.clone(),
                 fallback: fallback.clone(),
-                roster: roster_tx,
                 generation,
             },
         );
@@ -1444,13 +1597,15 @@ async fn serve_guest(
     shared: Arc<HostShared>,
     incoming: Incoming,
     permit: tokio::sync::OwnedSemaphorePermit,
+    admission: Option<u64>,
 ) {
     let handshake = async {
         let connection = incoming.await.ok()?;
         let (send, mut recv) = connection.accept_bi().await.ok()?;
+        send.set_priority(10).ok()?;
         let first = control::read_limited(&mut recv, control::MAX_HELLO_JSON)
             .await
-            .map(|(frame, _)| frame);
+            .map(|(frame, _, _)| frame);
         Some((connection, send, recv, first))
     };
     let Ok(Some((connection, mut send, recv, first))) =
@@ -1462,7 +1617,6 @@ async fn serve_guest(
     let peer = *connection.remote_id().as_bytes();
     let (control_tx, control_rx) = mpsc::channel(CONTROL_QUEUE);
     let (fallback_tx, fallback_rx) = mpsc::channel(FALLBACK_QUEUE);
-    let (roster_tx, roster_rx) = watch::channel(None);
     let admitted = match first {
         Ok(Frame::Message(message)) => shared.admit(
             peer,
@@ -1470,7 +1624,7 @@ async fn serve_guest(
             &connection,
             &control_tx,
             &fallback_tx,
-            roster_tx,
+            admission,
         ),
         _ => Err(Refusal::BadHello),
     };
@@ -1540,7 +1694,7 @@ async fn serve_guest(
         tokio::select! {
             () = reader => {}
             () = datagrams => {}
-            () = write_host_frames(send, control_rx, fallback_rx, roster_rx) => {}
+            () = write_frames(send, control_rx, fallback_rx) => {}
         }
     }
     shared.leave(slot, generation);
@@ -1556,8 +1710,8 @@ async fn read_guest(
 ) {
     loop {
         match control::read(&mut recv).await {
-            Ok((Frame::Datagram(bytes), _)) => shared.route(slot, Some(generation), &bytes),
-            Ok((Frame::Message(Message::Request { id, body }), frame_bytes)) => {
+            Ok((Frame::Datagram(bytes), _, _)) => shared.route(slot, Some(generation), &bytes),
+            Ok((Frame::Message(Message::Request { id, body }), frame_bytes, received)) => {
                 let queued = {
                     let state = shared.lock();
                     if state
@@ -1574,6 +1728,7 @@ async fn read_guest(
                                 slot,
                                 generation,
                                 id,
+                                received,
                             },
                             body,
                         },
@@ -1582,10 +1737,10 @@ async fn read_guest(
                 };
                 if !queued && let Some(busy) = control::encode_message(&Message::RequestBusy { id })
                 {
-                    let _ = control.try_send(Frame::Encoded(busy));
+                    let _ = control.try_send(Frame::Encoded(busy, None));
                 }
             }
-            Ok((Frame::Message(_) | Frame::Encoded(_), _)) | Err(FrameError::Invalid) => {
+            Ok((Frame::Message(_) | Frame::Encoded(..), _, _)) | Err(FrameError::Invalid) => {
                 connection.close(close::INVALID.into(), b"invalid frame");
                 return;
             }
@@ -1594,73 +1749,44 @@ async fn read_guest(
     }
 }
 
-async fn write_host_frames(
+pub(crate) async fn write_frames(
     mut send: SendStream,
     mut control: mpsc::Receiver<Frame>,
     mut fallback: mpsc::Receiver<Frame>,
-    mut roster: watch::Receiver<Option<Bytes>>,
 ) {
-    let mut roster_open = true;
     let mut fallback_open = true;
     loop {
-        tokio::select! {
+        let frame = tokio::select! {
             biased;
-            changed = roster.changed(), if roster_open => {
-                if changed.is_err() {
-                    // Sender dropped (e.g. during kick); keep draining queued control frames like Kick.
-                    roster_open = false;
-                    continue;
-                }
-                let latest = roster.borrow_and_update().clone();
-                if let Some(bytes) = latest
-                    && control::write(&mut send, Frame::Encoded(bytes)).await.is_err()
-                {
-                    return;
-                }
-            }
             frame = control.recv() => {
                 let Some(frame) = frame else { return; };
-                if control::write(&mut send, frame).await.is_err() {
-                    return;
-                }
+                frame
             }
             frame = fallback.recv(), if fallback_open => {
                 let Some(frame) = frame else {
                     fallback_open = false;
                     continue;
                 };
-                if control::write(&mut send, frame).await.is_err() {
-                    return;
-                }
+                frame
             }
+        };
+        let now = Instant::now();
+        let mut stop = now + control::CONTROL_STALL;
+        if let Frame::Encoded(_, Some(deadline)) = &frame {
+            if *deadline <= now {
+                // Nothing written yet. Skip this stale action without losing
+                // subsequent roster, lock or other reliable control updates.
+                continue;
+            }
+            stop = stop.min(*deadline);
         }
-    }
-}
-
-async fn write_guest_frames(
-    mut send: SendStream,
-    mut control: mpsc::Receiver<Frame>,
-    mut fallback: mpsc::Receiver<Frame>,
-) {
-    let mut fallback_open = true;
-    loop {
-        tokio::select! {
-            biased;
-            frame = control.recv() => {
-                let Some(frame) = frame else { return; };
-                if control::write(&mut send, frame).await.is_err() {
-                    return;
-                }
-            }
-            frame = fallback.recv(), if fallback_open => {
-                let Some(frame) = frame else {
-                    fallback_open = false;
-                    continue;
-                };
-                if control::write(&mut send, frame).await.is_err() {
-                    return;
-                }
-            }
+        if !matches!(
+            tokio::time::timeout_at(stop.into(), control::write(&mut send, frame)).await,
+            Ok(Ok(()))
+        ) {
+            // A timed-out write may have sent a partial frame. Continuing on
+            // the same stream would corrupt the next message.
+            return;
         }
     }
 }
@@ -1689,8 +1815,37 @@ impl std::fmt::Debug for HostRoom {
 
 impl HostRoom {
     /// Snapshot an admitted guest's connection without holding the roster lock.
+    #[must_use]
     pub fn guest_connection(&self, slot: u8) -> Option<Connection> {
-        self.shared.lock().members.get(&slot).map(|p| p.connection.clone())
+        self.shared
+            .lock()
+            .members
+            .get(&slot)
+            .map(|p| p.connection.clone())
+    }
+
+    /// Current roster without collecting per-path QUIC statistics.
+    #[must_use]
+    pub fn roster(&self) -> Vec<Member> {
+        self.shared.roster(&self.shared.lock())
+    }
+
+    /// Compare a previously approved, slot-sorted list with current membership.
+    #[must_use]
+    pub fn matches_audience(&self, audience: &[(u8, String)]) -> bool {
+        let state = self.shared.lock();
+        audience.len() == 1 + state.members.len()
+            && audience[0].0 == HOST_SLOT
+            && audience[0].1 == self.shared.peer_text
+            && state
+                .members
+                .iter()
+                .zip(&audience[1..])
+                .all(|((&slot, member), (id, peer))| {
+                    slot == *id
+                        && member.peer_text == *peer
+                        && member.connection.close_reason().is_none()
+                })
     }
 
     #[must_use]
@@ -1741,14 +1896,8 @@ impl HostRoom {
     /// Whether `request` still belongs to an admitted connection in this room.
     #[must_use]
     pub fn request_current(&self, request: &RequestToken) -> bool {
-        if !request.owner.ptr_eq(&Arc::downgrade(&self.shared)) {
-            return false;
-        }
-        self.shared
-            .lock()
-            .members
-            .get(&request.slot)
-            .is_some_and(|member| member.generation == request.generation)
+        request.owner.ptr_eq(&Arc::downgrade(&self.shared))
+            && self.shared.lock().current(request).is_some()
     }
 
     /// Reply to the exact connection that issued `request`. Returns `false` if the request is
@@ -1765,11 +1914,12 @@ impl HostRoom {
             return false;
         };
         let state = self.shared.lock();
-        state
-            .members
-            .get(&request.slot)
-            .filter(|member| member.generation == request.generation)
-            .is_some_and(|member| member.control.try_send(Frame::Encoded(encoded)).is_ok())
+        state.current(request).is_some_and(|member| {
+            member
+                .control
+                .try_send(Frame::Encoded(encoded, None))
+                .is_ok()
+        })
     }
 
     /// Push a JSON notice to `slot` or to every guest via [`BROADCAST`]. Returns `false` if the
@@ -1785,36 +1935,89 @@ impl HostRoom {
             if slot == BROADCAST || slot == member {
                 sent |= joined
                     .control
-                    .try_send(Frame::Encoded(encoded.clone()))
+                    .try_send(Frame::Encoded(encoded.clone(), None))
                     .is_ok();
             }
         }
         sent
     }
 
+    /// Queue an ordered room-wide update. Check a triggering guest request
+    /// and queue to the same membership snapshot under one lock. A blocked
+    /// recipient is disconnected instead of keeping a stale view of the room.
+    /// A host-only room accepts locally initiated updates. Use a deadline for
+    /// time-sensitive actions and none for persistent state changes.
+    #[must_use]
+    pub fn broadcast_checked(
+        &self,
+        trigger: Option<&RequestToken>,
+        deadline: Option<Instant>,
+        body: &serde_json::Value,
+    ) -> bool {
+        let Some(encoded) = control::encode_notice(body) else {
+            return false;
+        };
+        let state = self.shared.lock();
+        if deadline.is_some_and(|d| d <= Instant::now()) {
+            return false;
+        }
+        if let Some(request) = trigger
+            && (!request.owner.ptr_eq(&Arc::downgrade(&self.shared))
+                || !state
+                    .current(request)
+                    .is_some_and(|member| member.push_control(&encoded, deadline)))
+        {
+            return false;
+        }
+        for (&slot, joined) in &state.members {
+            if trigger.is_none_or(|request| request.slot != slot) {
+                joined.push_control(&encoded, deadline);
+            }
+        }
+        true
+    }
+
     /// Remove `slot` and ban its peer for the lifetime of this room.
     #[must_use]
     pub fn kick(&self, slot: u8, reason: &str) -> bool {
-        self.kick_checked(slot, None, reason)
+        self.kick_checked(slot, None, reason, false)
     }
 
     /// Remove only the peer shown in the host's roster when the action was chosen.
     /// A slot can be reused between drawing the menu and executing the command.
     #[must_use]
     pub fn kick_peer(&self, slot: u8, peer: &str, reason: &str) -> bool {
-        self.kick_checked(slot, Some(peer), reason)
+        self.kick_checked(slot, Some(peer), reason, false)
     }
 
-    fn kick_checked(&self, slot: u8, expected: Option<&str>, reason: &str) -> bool {
+    /// Validate the selected identity, remove it and close admission in one
+    /// transaction. A client with a new identity still knows the invite.
+    #[must_use]
+    pub fn kick_peer_and_lock(&self, slot: u8, peer: &str, reason: &str) -> bool {
+        self.kick_checked(slot, Some(peer), reason, true)
+    }
+
+    fn kick_checked(&self, slot: u8, expected: Option<&str>, reason: &str, lock: bool) -> bool {
         let mut state = self.shared.lock();
         if let Some(expected) = expected
-            && state.members.get(&slot).is_none_or(|m| crate::peer_text(&m.peer) != expected)
+            && state
+                .members
+                .get(&slot)
+                .is_none_or(|m| m.peer_text != expected || m.connection.close_reason().is_some())
         {
             return false;
         }
         let Some(joined) = state.members.remove(&slot) else {
             return false;
         };
+        if lock {
+            state.set_open(false);
+            // End every stream immediately, including any outstanding file transfer.
+            joined.connection.close(
+                close::KICKED.into(),
+                truncate_utf8(&clean_reason(reason), MAX_CLOSE_REASON_BYTES),
+            );
+        }
         state.banned.insert(joined.peer);
         state.reserved.remove(&joined.peer);
         self.shared.broadcast_roster(&state, None);
@@ -1827,11 +2030,19 @@ impl HostRoom {
         );
         drop(state);
 
+        if lock {
+            return true;
+        }
         let reason = clean_reason(reason);
         let queued = control::encode_message(&Message::Kick {
             reason: reason.clone(),
         })
-        .is_some_and(|encoded| joined.control.try_send(Frame::Encoded(encoded)).is_ok());
+        .is_some_and(|encoded| {
+            joined
+                .control
+                .try_send(Frame::Encoded(encoded, None))
+                .is_ok()
+        });
         if queued {
             let connection = joined.connection;
             self.node.inner.handle.spawn(async move {
@@ -1851,7 +2062,7 @@ impl HostRoom {
     }
 
     pub fn set_open(&self, open: bool) {
-        self.shared.lock().open = open;
+        self.shared.lock().set_open(open);
     }
 
     #[must_use]
@@ -1953,7 +2164,7 @@ impl Drop for HostRoom {
         }
         drop(hosting);
         let mut state = self.shared.lock();
-        state.open = false;
+        state.set_open(false);
         for joined in std::mem::take(&mut state.members).into_values() {
             joined
                 .connection
@@ -1966,9 +2177,12 @@ type PendingReply = sync::SyncSender<Result<serde_json::Value, Error>>;
 
 struct GuestShared {
     slot: u8,
+    peer: String,
+    host: String,
     compat: Compat,
     connection: Connection,
-    roster: Mutex<Vec<Member>>,
+    // When each current peer acquired this slot, in control-stream order.
+    roster: Mutex<Vec<(Member, Instant)>>,
     // Lock order invariant: always acquire `ended` before `pending`.
     ended: Mutex<Option<End>>,
     pending: Mutex<BTreeMap<u64, PendingReply>>,
@@ -1981,6 +2195,20 @@ struct GuestShared {
 }
 
 impl GuestShared {
+    fn update_roster(&self, members: &[Member], received: Instant) {
+        let mut current = self.roster.lock().unwrap_or_else(PoisonError::into_inner);
+        *current = members
+            .iter()
+            .map(|member| {
+                let since = current
+                    .iter()
+                    .find(|(old, _)| old.slot == member.slot && old.peer == member.peer)
+                    .map_or(received, |(_, since)| *since);
+                (member.clone(), since)
+            })
+            .collect();
+    }
+
     fn accept(&self, bytes: &[u8]) {
         let Some((src, dst, payload)) = control::parse_datagram(bytes) else {
             self.counts.drop_for(&self.counts.malformed);
@@ -2038,18 +2266,21 @@ async fn run_guest(
     let reader = async {
         loop {
             match control::read(&mut recv).await {
-                Ok((Frame::Datagram(bytes), _)) => shared.accept(&bytes),
-                Ok((Frame::Message(Message::Roster { members }), frame_bytes)) => {
-                    shared
-                        .roster
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .clone_from(&members);
-                    shared
-                        .events
-                        .push(GuestEvent::Roster(members), frame_bytes, &shared.counts);
+                Ok((Frame::Datagram(bytes), _, _)) => shared.accept(&bytes),
+                Ok((Frame::Message(Message::Roster { mut members }), frame_bytes, received)) => {
+                    if !valid_roster(&mut members, shared.slot, &shared.peer, &shared.host) {
+                        connection.close(close::INVALID.into(), b"invalid roster");
+                        return;
+                    }
+                    shared.update_roster(&members, received);
+                    shared.events.push(
+                        GuestEvent::Roster(members),
+                        frame_bytes,
+                        received,
+                        &shared.counts,
+                    );
                 }
-                Ok((Frame::Message(Message::Reply { id, body }), _)) => {
+                Ok((Frame::Message(Message::Reply { id, body }), _, _)) => {
                     if let Some(waiting) = shared
                         .pending
                         .lock()
@@ -2059,7 +2290,7 @@ async fn run_guest(
                         let _ = waiting.try_send(Ok(body));
                     }
                 }
-                Ok((Frame::Message(Message::RequestBusy { id }), _)) => {
+                Ok((Frame::Message(Message::RequestBusy { id }), _, _)) => {
                     if let Some(waiting) = shared
                         .pending
                         .lock()
@@ -2069,17 +2300,20 @@ async fn run_guest(
                         let _ = waiting.try_send(Err(Error::Request("host is busy".into())));
                     }
                 }
-                Ok((Frame::Message(Message::Notice { body }), frame_bytes)) => {
-                    shared
-                        .events
-                        .push(GuestEvent::Notice(body), frame_bytes, &shared.counts);
+                Ok((Frame::Message(Message::Notice { body }), frame_bytes, received)) => {
+                    shared.events.push(
+                        GuestEvent::Notice(body),
+                        frame_bytes,
+                        received,
+                        &shared.counts,
+                    );
                 }
-                Ok((Frame::Message(Message::Kick { reason }), _)) => {
+                Ok((Frame::Message(Message::Kick { reason }), _, _)) => {
                     shared.end(End::Kicked(reason));
                     connection.close(close::BYE.into(), b"kicked");
                     return;
                 }
-                Ok((Frame::Message(_) | Frame::Encoded(_), _)) | Err(FrameError::Invalid) => {
+                Ok((Frame::Message(_) | Frame::Encoded(..), _, _)) | Err(FrameError::Invalid) => {
                     connection.close(close::INVALID.into(), b"invalid frame");
                     return;
                 }
@@ -2105,7 +2339,7 @@ async fn run_guest(
         () = reader => {}
         () = datagrams => {}
         () = sender => {}
-        () = write_guest_frames(send, control_rx, fallback_rx) => {}
+        () = write_frames(send, control_rx, fallback_rx) => {}
     }
 
     let reason = tokio::time::timeout(Duration::from_secs(1), connection.closed())
@@ -2149,6 +2383,7 @@ impl std::fmt::Debug for GuestRoom {
 
 impl GuestRoom {
     /// Use the same authenticated transport as the control stream.
+    #[must_use]
     pub fn host_connection(&self) -> Connection {
         self.shared.connection.clone()
     }
@@ -2169,7 +2404,47 @@ impl GuestRoom {
             .roster
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+            .iter()
+            .map(|(member, _)| member.clone())
+            .collect()
+    }
+
+    /// True if the current occupant held this slot when a queued notice arrived.
+    #[must_use]
+    pub fn member_since(&self, slot: u8, received: Instant) -> bool {
+        self.shared
+            .roster
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|(m, joined)| m.slot == slot && *joined <= received)
+    }
+
+    /// Compare a slot-sorted approval list to the latest validated host roster.
+    #[must_use]
+    pub fn matches_audience(&self, audience: &[(u8, String)]) -> bool {
+        let roster = self
+            .shared
+            .roster
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        roster.len() == audience.len()
+            && roster
+                .iter()
+                .zip(audience)
+                .all(|((m, _), (slot, peer))| m.slot == *slot && m.peer == *peer)
+            && self.is_live()
+    }
+
+    #[must_use]
+    pub fn is_live(&self) -> bool {
+        self.shared.connection.close_reason().is_none()
+            && self
+                .shared
+                .ended
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_none()
     }
 
     #[must_use]
@@ -2197,6 +2472,12 @@ impl GuestRoom {
 
     #[must_use]
     pub fn event(&self, timeout: Duration) -> Option<GuestEvent> {
+        self.timed_event(timeout).map(|(event, _)| event)
+    }
+
+    /// Also return the local receive time so callers can discard old work.
+    #[must_use]
+    pub fn timed_event(&self, timeout: Duration) -> Option<(GuestEvent, Instant)> {
         self.shared.events.pop_timeout(timeout)
     }
 
@@ -2231,6 +2512,8 @@ impl GuestRoom {
         body: serde_json::Value,
         timeout: Duration,
     ) -> Result<serde_json::Value, Error> {
+        let started = Instant::now();
+        let deadline = started.checked_add(timeout);
         let id = self.shared.next_id.fetch_add(1, Ordering::Relaxed);
         let encoded = control::encode_message(&Message::Request { id, body })
             .ok_or_else(|| Error::Request("request exceeds maximum frame size".into()))?;
@@ -2252,7 +2535,11 @@ impl GuestRoom {
             if pending.len() >= MAX_QUEUED_REQUESTS {
                 return Err(Error::Request("too many pending requests".into()));
             }
-            match self.shared.control.try_send(Frame::Encoded(encoded)) {
+            match self
+                .shared
+                .control
+                .try_send(Frame::Encoded(encoded, deadline))
+            {
                 Ok(()) => {
                     pending.insert(id, reply);
                 }
@@ -2262,7 +2549,7 @@ impl GuestRoom {
                 }
             }
         }
-        let result = answer.recv_timeout(timeout);
+        let result = answer.recv_timeout(timeout.saturating_sub(started.elapsed()));
         self.forget(id);
         match result {
             Ok(outcome) => outcome,
@@ -2291,6 +2578,12 @@ impl GuestRoom {
         link_stats(&self.shared.connection)
     }
 
+    /// Close immediately, including when a request worker holds a room handle.
+    pub fn disconnect(&self) {
+        self.shared.end(End::Left);
+        self.shared.connection.close(close::BYE.into(), b"bye");
+    }
+
     pub fn leave(self) {}
 
     #[must_use]
@@ -2301,14 +2594,33 @@ impl GuestRoom {
 
 impl Drop for GuestRoom {
     fn drop(&mut self) {
-        self.shared.end(End::Left);
-        self.shared.connection.close(close::BYE.into(), b"bye");
+        self.disconnect();
     }
 }
 
 #[cfg(test)]
 mod queue_tests {
     use super::*;
+
+    #[test]
+    fn a_lock_retires_preexisting_handshakes_even_after_an_unlock() {
+        let mut state = HostState {
+            open: true,
+            admission_epoch: 0,
+            name: String::new(),
+            members: BTreeMap::new(),
+            reserved: BTreeMap::new(),
+            banned: BTreeSet::new(),
+            generation: 0,
+        };
+        let in_progress = state.admission();
+        state.set_open(false);
+        let while_locked = state.admission();
+        assert_eq!(while_locked, None);
+        state.set_open(true);
+        assert_ne!(state.admission(), in_progress);
+        assert_ne!(state.admission(), while_locked);
+    }
 
     #[test]
     fn departure_releases_queued_requests_for_the_retired_slot() -> Result<(), String> {
@@ -2320,6 +2632,7 @@ mod queue_tests {
                 slot,
                 generation: 1,
                 id: 1,
+                received: Instant::now(),
             },
             body: serde_json::Value::Null,
         };
@@ -2353,12 +2666,12 @@ mod queue_tests {
         let events = GuestEventQueue::default();
         let counts = Counts::default();
         let notice = || GuestEvent::Notice(serde_json::Value::Null);
-        events.push(notice(), MAX_GUEST_EVENT_BYTES, &counts);
-        events.push(notice(), 1, &counts);
+        events.push(notice(), MAX_GUEST_EVENT_BYTES, Instant::now(), &counts);
+        events.push(notice(), 1, Instant::now(), &counts);
         assert_eq!(counts.snapshot().events_dropped, 1);
         assert!(matches!(events.try_pop(), Some(GuestEvent::Notice(_))));
         assert!(events.try_pop().is_none());
-        events.push(notice(), MAX_GUEST_EVENT_BYTES, &counts);
+        events.push(notice(), MAX_GUEST_EVENT_BYTES, Instant::now(), &counts);
         events.push_terminal(End::HostClosed);
         assert!(matches!(events.try_pop(), Some(GuestEvent::Notice(_))));
         assert!(matches!(

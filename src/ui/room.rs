@@ -397,7 +397,7 @@ fn actions_menu(
     keyboard_open: bool,
 ) -> (bool, bool) {
     // The popup can cover a different row. Always name the actual target.
-    let title = format!("Kick {}", member.name);
+    let title = format!("Kick {} & lock lobby", member.name);
     let mut job =
         egui::text::LayoutJob::simple(title.clone(), medium(14.), ERROR, row.width() - 70.);
     job.wrap.break_anywhere = true;
@@ -411,7 +411,7 @@ fn actions_menu(
     } else {
         row.top() - size.y - 2.
     };
-    let show = egui::Area::new(ui.id().with(("member-actions", member.slot)))
+    let show = egui::Area::new(ui.id().with(("member-actions", member.slot, &member.peer)))
         .order(egui::Order::Foreground)
         .fixed_pos(pos2(row.right() - size.x, y))
         .fade_in(false)
@@ -825,6 +825,8 @@ impl ClipSync {
             ("Paused. Save requests and clip sharing are off.", false)
         } else if clips.sending {
             ("Sending your clip to the lobby…", false)
+        } else if !clips.last_delivery.is_empty() {
+            (clips.last_delivery.as_str(), false)
         } else if !clips.message.is_empty() {
             (clips.message.as_str(), false)
         } else if clips.queued > 0 {

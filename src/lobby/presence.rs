@@ -127,7 +127,10 @@ impl Exchange {
         };
         let me = lobby.slot();
         if let Some((mut recorder, seen)) = local {
-            if now.saturating_duration_since(seen) >= EXPIRE {
+            // Paused is a local switch, independent of recorder scans.
+            if recorder.activity != Activity::Paused
+                && now.saturating_duration_since(seen) >= EXPIRE
+            {
                 recorder.activity = Activity::Unknown;
             }
             if (changed

@@ -56,16 +56,22 @@ fn recorder_status_tracks_install_launch_exit_and_relaunch() -> Result<()> {
         "M\u{165}dal.exe",
         "obs64.exe.bak",
     ] {
-        mark_running(&mut active, &file.encode_utf16().collect::<Vec<_>>());
+        mark_running(
+            &mut active,
+            &file.encode_utf16().collect::<Vec<_>>(),
+            || panic!("unrelated process triggered a session query"),
+        );
     }
     assert_eq!(active, empty);
     for app in APPS {
         for file in app.executables() {
             let mut one = empty;
             let name: Vec<_> = file.to_ascii_uppercase().encode_utf16().collect();
-            mark_running(&mut one, &name);
+            mark_running(&mut one, &name, || false);
+            assert_eq!(one, empty);
+            mark_running(&mut one, &name, || true);
             assert_eq!(one, APPS.map(|recorder| recorder == app));
-            mark_running(&mut active, &name);
+            mark_running(&mut active, &name, || true);
         }
     }
     assert_eq!(&check(active)[..5], &[Status::Running; 5]);
@@ -89,11 +95,163 @@ fn automatic_sharing_is_opt_in_and_bound_to_the_recorder() -> Result<()> {
     assert!(!Settings::load_from(&path).unwrap().prefer_auto);
     profile.clip_folder = Some(fixtures.0.clone());
     profile.save_to(&path)?;
+    assert!(!Settings::load_from(&path).unwrap().prefer_auto);
+    // Older builds persisted an automatic preference for hotkey recorders.
+    std::fs::write(&path, serde_json::to_vec(&profile)?)?;
+    assert!(!Settings::load_from(&path).unwrap().prefer_auto);
+    profile.select(Recorder::Obs);
+    profile.prefer_auto = true;
+    profile.clip_folder = Some(fixtures.0.clone());
+    profile.save_to(&path)?;
     let mut restored = Settings::load_from(&path).unwrap();
     assert!(restored.prefer_auto);
     assert_eq!(restored.clip_folder, profile.clip_folder);
     restored.select(Recorder::Medal);
     assert!(!restored.prefer_auto && restored.clip_folder.is_none());
+    Ok(())
+}
+
+#[test]
+fn malformed_optional_fields_do_not_discard_the_recorder_or_enable_sharing() -> Result<()> {
+    let fixtures = Fixtures::new()?;
+    let path = fixtures.0.join("settings.json");
+    let mut profile = Settings::default();
+    profile.select(Recorder::Obs);
+    profile.player = "player\u{202e}admin".into();
+    profile.prefer_auto = true;
+    for folder in [
+        r"\\host\share",
+        r"\\?\C:\clips",
+        r"C:\",
+        r"C:\folder\..\Windows",
+        "relative",
+        r"C:\replays:other",
+        "C:\\folder\0bad",
+        r"C:\NUL",
+    ] {
+        profile.clip_folder = Some(PathBuf::from(folder));
+        std::fs::write(&path, serde_json::to_vec(&profile)?)?;
+        let clean = Settings::load_from(&path).unwrap();
+        assert_eq!(clean.recorder, Some(Recorder::Obs));
+        assert!(clean.player.is_empty());
+        assert!(
+            clean.clip_folder.is_none() && !clean.prefer_auto,
+            "{folder:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_canceled_writer_checks_lobby_liveness_after_its_turn_arrives() -> Result<()> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
+    let mut settings = Settings::default();
+    settings.select(Recorder::Medal);
+    let live = Arc::new(AtomicBool::new(true));
+    let (begin, begun) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    std::thread::scope(|s| -> Result<()> {
+        let first = settings.clone();
+        let writer = s.spawn(move || {
+            first.save_while(|| {
+                begin.send(()).unwrap();
+                wait.recv_timeout(Duration::from_secs(5)).is_ok()
+            })
+        });
+        begun.recv_timeout(Duration::from_secs(5))?;
+        let flag = live.clone();
+        let old = settings.clone();
+        let (checked, check) = mpsc::channel();
+        let stale = s.spawn(move || {
+            old.save_while(|| {
+                let active = flag.load(Ordering::Acquire);
+                checked.send(active).unwrap();
+                active
+            })
+        });
+        assert!(check.recv_timeout(Duration::from_millis(50)).is_err());
+        live.store(false, Ordering::Release);
+        release.send(())?;
+        writer.join().unwrap()?;
+        assert!(stale.join().unwrap().is_err());
+        assert!(!check.recv()?);
+        settings.save()
+    })
+}
+
+#[test]
+fn invalid_or_oversized_saves_preserve_the_previous_profile() -> Result<()> {
+    let fixtures = Fixtures::new()?;
+    let path = fixtures.0.join("settings.json");
+    let mut profile = Settings::default();
+    profile.select(Recorder::Medal);
+    profile.player = "  Zoë  ".into();
+    profile.key = " f8 ".into();
+    profile.save_to(&path)?;
+    let original = std::fs::read(&path)?;
+    let restored = Settings::load_from(&path).unwrap();
+    assert_eq!(restored.player, "Zoë");
+    assert_eq!(restored.key, "F8");
+    for player in ["\u{2060}", "too many characters!", "invalid\nnick"] {
+        profile.player = player.into();
+        assert!(profile.save_to(&path).is_err());
+    }
+    profile.player.clear();
+    profile.clip_folder = Some(PathBuf::from(format!("C:\\{}", "abc\\".repeat(2100))));
+    assert!(profile.save_to(&path).is_err());
+    assert_eq!(std::fs::read(&path)?, original);
+    assert_eq!(std::fs::read_dir(&fixtures.0)?.count(), 1);
+    Ok(())
+}
+
+#[test]
+fn unreadable_settings_are_not_overwritten_even_if_deletion_is_allowed() -> Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE;
+    let fixtures = Fixtures::new()?;
+    let path = fixtures.0.join("settings.json");
+    let mut profile = Settings::default();
+    profile.select(Recorder::Discord);
+    profile.save_to(&path)?;
+    let locked = std::fs::File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_DELETE)
+        .open(&path)?;
+    assert!(Settings::load_from(&path).is_none());
+    profile.select(Recorder::Medal);
+    assert!(profile.save_to(&path).is_err());
+    drop(locked);
+    assert_eq!(
+        Settings::load_from(&path).unwrap().recorder,
+        Some(Recorder::Discord)
+    );
+    Ok(())
+}
+
+#[test]
+fn failed_atomic_replacement_is_cleaned_up() -> Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+    let fixtures = Fixtures::new()?;
+    let path = fixtures.0.join("settings.json");
+    let mut profile = Settings::default();
+    profile.select(Recorder::Discord);
+    profile.save_to(&path)?;
+    let _locked = std::fs::File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&path)?;
+    // Re-saving unchanged settings should perform no write.
+    profile.save_to(&path)?;
+    profile.select(Recorder::Medal);
+    assert!(profile.save_to(&path).is_err());
+    assert_eq!(
+        Settings::load_from(&path).unwrap().recorder,
+        Some(Recorder::Discord)
+    );
+    assert_eq!(std::fs::read_dir(&fixtures.0)?.count(), 1);
     Ok(())
 }
 
@@ -131,7 +289,9 @@ fn settings_survive_replacement_and_recover_from_damaged_files() -> Result<()> {
         std::fs::write(&path, damaged)?;
         assert!(Settings::load_from(&path).is_none(), "{damaged}");
     }
-    std::fs::write(&path, vec![b' '; 8193])?;
+    std::fs::write(&path, vec![b' '; Settings::LIMIT])?;
+    assert_eq!(Settings::read(&path).unwrap().len(), Settings::LIMIT);
+    std::fs::write(&path, vec![b' '; Settings::LIMIT + 1])?;
     assert!(Settings::read(&path).is_none());
     settings.save_to(&path)?;
     assert_eq!(Settings::load_from(&path).unwrap().key, "F8");
@@ -144,7 +304,7 @@ fn every_recorder_routes_only_to_its_local_action() {
     let mut settings = Settings::default();
     for app in APPS {
         settings.select(app);
-        if matches!(app, Recorder::Other | Recorder::Moments) {
+        if matches!(app, Recorder::Nvidia | Recorder::Moments | Recorder::Other) {
             assert!(settings.route().is_err());
             settings.key = "Ctrl+Alt+9".into();
         }
@@ -161,6 +321,51 @@ fn every_recorder_routes_only_to_its_local_action() {
                 assert_ne!(save, group);
             }
         }
+    }
+}
+
+#[test]
+fn default_shortcuts_match_recorder_actions() {
+    assert_eq!(Recorder::Medal.default_key(), "F8");
+    assert_eq!(Recorder::Discord.default_key(), "Alt+C");
+    assert!(Recorder::Moments.default_key().is_empty());
+    assert!(Recorder::Nvidia.default_key().is_empty());
+    assert!(Recorder::Obs.default_key().is_empty());
+    assert!(Recorder::Other.default_key().is_empty());
+}
+
+#[test]
+fn fresh_nvidia_profiles_require_the_save_key_and_existing_choices_survive() -> Result<()> {
+    let fixtures = Fixtures::new()?;
+    let path = fixtures.0.join("settings.json");
+    let mut profile = Settings::default();
+    profile.select(Recorder::Nvidia);
+    let reason = profile.route().err().unwrap().to_string();
+    assert!(reason.contains("Alt+Z") && reason.contains("Save"));
+    for key in ["Alt+F10", "Alt+Shift+F10", "Ctrl+F8"] {
+        profile.key = key.into();
+        profile.save_to(&path)?;
+        assert_eq!(Settings::load_from(&path).unwrap().key, key);
+    }
+    Ok(())
+}
+
+#[test]
+fn simulated_actions_never_inject_or_connect() {
+    for app in APPS {
+        let mut profile = Settings::default();
+        profile.select(app);
+        if matches!(app, Recorder::Nvidia | Recorder::Moments | Recorder::Other) {
+            profile.key = "Ctrl+F7".into();
+        }
+        let (_, target) = profile.route().unwrap();
+        assert!(
+            target
+                .trigger_while(|| true)
+                .unwrap_err()
+                .to_string()
+                .contains("disabled")
+        );
     }
 }
 
@@ -194,5 +399,10 @@ fn guard_against_self_trigger_and_missing_key() {
     s.select(Recorder::Other);
     assert!(s.route().is_err());
     s.key = "ctrl+f8".into();
+    assert!(s.route().is_ok());
+    s.key = "Ctrl+V".into();
+    assert!(s.route().is_err());
+    s.group = "Ctrl+V".into();
+    s.key = "F8".into();
     assert!(s.route().is_ok());
 }
