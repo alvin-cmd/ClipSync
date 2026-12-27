@@ -122,7 +122,7 @@ fn hit(x: f32, y: f32, w: f32, h: f32, max: bool) -> u32 {
     let offset = w - x;
     if offset > BUTTON && offset <= 2.0 * BUTTON {
         HTMAXBUTTON
-    } else if offset <= 4.0 * BUTTON + 8.0 {
+    } else if offset <= 3.0 * BUTTON {
         HTCLIENT
     } else {
         HTCAPTION
@@ -230,6 +230,8 @@ mod tests {
             (1., 1., HTTOPLEFT),
             (960., 26., HTCLIENT),
             (928., 26., HTMAXBUTTON),
+            (882., 26., HTCLIENT),
+            (826., 26., HTCAPTION),
             (81., 22., HTCAPTION),
             (600., 50., HTCAPTION),
             (620., 100., HTCLIENT),

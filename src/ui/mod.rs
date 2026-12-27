@@ -120,15 +120,6 @@ impl ClipSync {
         icon(ui, Glyph::Mark, pos2(31., y), 27., Color32::WHITE);
         label(ui, 52., y, "ClipSync", strong(18.), FG);
         let side = window::BUTTON;
-        if mini(
-            ui,
-            r(end - side * 4. - 3., y - 17., 36., 34.),
-            "Minimize to system tray",
-            Glyph::Tray,
-        ) && let Some(tray) = &self.tray
-        {
-            tray.hide();
-        }
         let nc = window::caption(ui.ctx());
         for (index, title, glyph) in [
             (3., "Minimize", Glyph::Minus),
@@ -137,7 +128,7 @@ impl ClipSync {
                 if maximized { "Restore" } else { "Maximize" },
                 if maximized { Glyph::Copy } else { Glyph::Max },
             ),
-            (1., "Close", Glyph::Close),
+            (1., "Minimize to system tray", Glyph::Close),
         ] {
             let area = r(end - side * index, 0., side, window::BAR);
             let hit = ui
@@ -171,13 +162,15 @@ impl ClipSync {
                 mix(SECONDARY, FG, t),
             );
             if hit.clicked() {
-                ui.ctx().send_viewport_cmd(if max {
-                    Cmd::Maximized(!maximized)
+                if max {
+                    ui.ctx().send_viewport_cmd(Cmd::Maximized(!maximized));
                 } else if index == 3. {
-                    Cmd::Minimized(true)
+                    ui.ctx().send_viewport_cmd(Cmd::Minimized(true));
+                } else if let Some(tray) = &self.tray {
+                    tray.hide();
                 } else {
-                    Cmd::Close
-                });
+                    ui.ctx().send_viewport_cmd(Cmd::Close);
+                }
             }
         }
         line(ui, 0., end, area.bottom() - hair(ui));

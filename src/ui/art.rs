@@ -36,7 +36,6 @@ pub enum Glyph {
     Unlock,
     Remove,
     Exit,
-    Tray,
 }
 use Glyph::*;
 impl Glyph {
@@ -71,14 +70,13 @@ impl Glyph {
             Unlock => include_str!("../../assets/icons/lock-keyhole-open.svg"),
             Remove => include_str!("../../assets/icons/user-minus.svg"),
             Exit => include_str!("../../assets/icons/log-out.svg"),
-            Tray => include_str!("../../assets/icons/minimize-to-tray.svg"),
         }
     }
 }
 
 fn vector(glyph: Glyph, width: u32) -> ColorImage {
     let stroke = match glyph {
-        Close | Max | Minus | Copy | Tray => "1.55",
+        Close | Max | Minus | Copy => "1.55",
         _ => "1.8",
     };
     let src = glyph
