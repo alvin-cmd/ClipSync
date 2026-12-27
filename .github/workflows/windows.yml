@@ -62,7 +62,7 @@ jobs:
         run: |
           ./.github/test-package.ps1 -Store:((Get-Content dist/build.json -Raw | ConvertFrom-Json).channel -eq 'Store')
           ./tests/verification.Tests.ps1
-          "sha256=$((Get-FileHash dist/ClipSync.exe).Hash)" >> $env:GITHUB_OUTPUT
+          "sha256=$((Get-FileHash dist/SHA256SUMS.txt).Hash)" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ClipSync-Windows-x64
@@ -80,24 +80,27 @@ jobs:
         with:
           path: independent
           persist-credentials: false
-      - name: Rebuild without shared caches in a second checkout
+      - name: Rebuild and package without shared caches in a second checkout
         id: rebuild
         working-directory: independent
+        env:
+          STORE: ${{ inputs.store || github.event_name == 'push' }}
         run: |
-          ./.github/build.ps1 -ExeOnly
-          "sha256=$((Get-FileHash target/release/clipsync.exe).Hash)" >> $env:GITHUB_OUTPUT
+          ./.github/build.ps1 -Store:($env:STORE -eq 'true')
+          $hash = (Get-FileHash dist/SHA256SUMS.txt).Hash
+          "sha256=$hash" >> $env:GITHUB_OUTPUT
 
   compare:
     needs: [build, reproduce]
     runs-on: ubuntu-latest
     steps:
-      - name: Require byte-identical executables
+      - name: Require byte-identical executable, portable ZIP and MSIX
         env:
           EXPECTED: ${{ needs.build.outputs.digest }}
           REBUILT: ${{ needs.reproduce.outputs.digest }}
         run: |
           [[ "$EXPECTED" =~ ^[0-9A-F]{64}$ && "$REBUILT" == "$EXPECTED" ]] || exit 1
-          echo "Both clean builds produced SHA-256 $REBUILT"
+          echo "Both clean builds produced the same checksum list, SHA-256 $REBUILT"
 
   attest:
     needs: compare

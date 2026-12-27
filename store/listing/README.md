@@ -29,7 +29,7 @@ The Store controls account verification, legal publisher information and display
 - Paste the full plain-text description from [description.txt](description.txt). The separate recorder requirement appears first.
 - Paste the short description and individual features from [listing.json](listing.json). Leave What's new blank for a first submission.
 - Enter the listed search terms individually. They avoid third-party product names and pricing terms.
-- Upload the desktop PNG screenshots in the order listed in the JSON and enter the corresponding captions. The app tile is recommended for the listing. The optional 16:9 Super hero art is also provided.
+- Upload the desktop PNG screenshots in the order listed in the JSON and enter their captions. Use the [poster](images/poster-1440x2160.png), [box art](images/box-2160x2160.png), [app tile](images/app-tile-300.png) and [text-free hero](images/hero-1920x1080.png) in the corresponding slots. The designs leave room for Store overlays.
 - Use the minimum hardware and system requirements in the JSON where applicable. A supported replay recorder is needed to save clips. OBS requires its local WebSocket server and Replay Buffer for its integration.
 - Review product declarations and system requirements against the actual package. The app uses the desktop full-trust capability for global hotkeys, tray integration and recorder communication.
 

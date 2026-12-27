@@ -35,6 +35,11 @@ foreach ($shot in $listing.screenshots) {
 }
 $tile = Get-PngSize (Join-Path $listingDir $listing.appTile)
 Assert-True ($tile[0] -eq 300 -and $tile[1] -eq 300) 'App tile must be 300 by 300'
+$poster = Get-PngSize (Join-Path $listingDir $listing.posterArt)
+Assert-True ($poster[0] -eq 1440 -and $poster[1] -eq 2160) 'Poster must be 1440 by 2160'
+$box = Get-PngSize (Join-Path $listingDir $listing.boxArt)
+Assert-True ($box[0] -eq 2160 -and $box[1] -eq 2160) 'Box art must be 2160 by 2160'
+Assert-True ($listing.developedBy -ceq $identity.publisherDisplayName) 'Developer name mismatch'
 $hero = Get-PngSize (Join-Path $listingDir $listing.optionalHero)
 Assert-True ($hero[0] -eq 1920 -and $hero[1] -eq 1080) 'Super hero art must be 1920 by 1080'
 $description = Get-Content -Raw (Join-Path $listingDir $listing.descriptionFile)

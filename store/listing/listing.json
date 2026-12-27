@@ -16,14 +16,16 @@
   "supportContact": "clipsync.support@gmail.com",
   "privacyPolicyUrl": "https://github.com/alvin-cmd/ClipSync/blob/main/PRIVACY.md",
   "accessesPersonalInformation": true,
-  "shortDescription": "Request replays together, review each clip, and share with your private lobby. Requires a separate replay recorder and an internet connection for online lobbies.",
+  "shortDescription": "One hotkey asks up to eight players to save the same play from their own point of view. Preview your replay and choose what to share. Each PC needs a replay recorder. Online lobbies require internet access.",
+  "developedBy": "ClipSync",
+  "copyrightAndTrademark": "© 2026 ClipSync contributors. All third-party trademarks belong to their respective owners.",
   "descriptionFile": "description.txt",
   "certificationNotesFile": "certification-notes.txt",
   "features": [
     "Request a replay across a private lobby with one configurable hotkey.",
     "Connect up to eight Windows players using a private invite.",
     "Preview clips and choose when to send them to the lobby.",
-    "Use OBS Replay Buffer for optional, consent-based automatic sharing.",
+    "With OBS Replay Buffer, approve the current players for automatic sharing.",
     "Pause sharing and manage players from the lobby."
   ],
   "keywords": [
@@ -42,22 +44,24 @@
   "screenshots": [
     {
       "file": "images/01-lobby.png",
-      "caption": "A lobby shows connected players and their recorders."
+      "caption": "Press F9 to request a replay from everyone in your private lobby."
     },
     {
       "file": "images/02-sharing.png",
-      "caption": "Review a clip and its recipients before sending to the lobby."
+      "caption": "Preview your replay, check the recipients and decide whether to share it."
     },
     {
       "file": "images/03-recorder.png",
-      "caption": "Choose the recorder ClipSync works with."
+      "caption": "Connect the replay recorder you already use or set a custom shortcut."
     },
     {
       "file": "images/04-home.png",
-      "caption": "Create a lobby or join with a private invite."
+      "caption": "Invite up to seven friends or join a lobby with a code."
     }
   ],
   "appTile": "images/app-tile-300.png",
+  "posterArt": "images/poster-1440x2160.png",
+  "boxArt": "images/box-2160x2160.png",
   "optionalHero": "images/hero-1920x1080.png",
   "notes": "Copy these fields into Partner Center. This file is a project reference and is not the Partner Center CSV import format."
 }

@@ -131,3 +131,111 @@ function Write-ClipSyncHero([string]$Destination) {
     try { $encoder.Save($stream) } finally { $stream.Dispose() }
 }
 Write-ClipSyncHero (Join-Path $listing 'hero-1920x1080.png')
+
+# Store portrait and square artwork may include the app name. Draw the
+# bundled Geist Bold glyphs as vector outlines so the build does not depend
+# on fonts installed on the developer's machine.
+$displayFont = [System.Windows.Media.GlyphTypeface]::new(
+    [uri]::new((Resolve-Path (Join-Path $root 'assets/fonts/Geist-Bold.ttf')).Path))
+
+function Write-ClipSyncCover([string]$Destination, [int]$Width, [int]$Height) {
+    $visual = [System.Windows.Media.DrawingVisual]::new()
+    $drawing = $visual.RenderOpen()
+    # Work in 720-wide portrait or 1080-wide square coordinates.
+    $unitWidth = if ($Width -eq $Height) { 1080.0 } else { 720.0 }
+    $unitHeight = $Height / ($Width / $unitWidth)
+    $scale = $Width / $unitWidth
+    $drawing.PushTransform([System.Windows.Media.ScaleTransform]::new($scale, $scale))
+
+    function Cover-Brush([string]$Hex) {
+        return [System.Windows.Media.BrushConverter]::new().ConvertFromString($Hex)
+    }
+    function Cover-Color([string]$Hex) {
+        return [System.Windows.Media.ColorConverter]::ConvertFromString($Hex)
+    }
+    function Cover-Path([string]$Data, $Fill, [string]$Stroke, [double]$Width) {
+        $pen = $null
+        if ($Stroke) {
+            $pen = [System.Windows.Media.Pen]::new((Cover-Brush $Stroke), $Width)
+            $pen.StartLineCap = [System.Windows.Media.PenLineCap]::Round
+            $pen.EndLineCap = [System.Windows.Media.PenLineCap]::Round
+            $pen.LineJoin = [System.Windows.Media.PenLineJoin]::Round
+        }
+        $drawing.DrawGeometry($Fill, $pen, [System.Windows.Media.Geometry]::Parse($Data))
+    }
+
+    $back = [System.Windows.Media.LinearGradientBrush]::new(
+        (Cover-Color '#17191f'), (Cover-Color '#291c17'),
+        [System.Windows.Point]::new(0, 0), [System.Windows.Point]::new(1, 1))
+    $drawing.DrawRectangle($back, $null, [System.Windows.Rect]::new(0, 0, $unitWidth, $unitHeight))
+    $glow = [System.Windows.Media.RadialGradientBrush]::new()
+    $glow.GradientStops.Add([System.Windows.Media.GradientStop]::new((Cover-Color '#80452b19'), 0))
+    $glow.GradientStops.Add([System.Windows.Media.GradientStop]::new((Cover-Color '#4033231b'), 0.48))
+    $glow.GradientStops.Add([System.Windows.Media.GradientStop]::new((Cover-Color '#00291c17'), 1))
+    $drawing.DrawEllipse($glow, $null, [System.Windows.Point]::new($unitWidth * 0.5, $unitHeight * 0.38),
+        $unitWidth * 0.71, $unitHeight * 0.48)
+
+    # Broad, quiet lines suggest the aligned replay tracks used in the
+    # interface. The open lower area leaves room for Store overlays.
+    $drawing.PushTransform([System.Windows.Media.ScaleTransform]::new(($unitWidth / 720), ($unitHeight / 1080)))
+    foreach ($line in @(
+        'M-70 710 C120 710 163 579 305 477 S580 286 790 300',
+        'M-70 734 C120 734 171 602 313 500 S588 309 790 323',
+        'M-70 758 C120 758 179 625 321 523 S596 332 790 346'
+    )) {
+        Cover-Path $line $null '#38ff8036' 1.25
+    }
+    foreach ($line in @(
+        'M-55 255 C110 255 200 195 296 124 S516 -28 780 18',
+        'M-55 276 C110 276 200 216 296 145 S516 -7 780 39'
+    )) {
+        Cover-Path $line $null '#206c7788' 1
+    }
+    $drawing.Pop()
+
+    $markSize = $unitWidth * $(if ($Width -eq $Height) { 0.43 } else { 0.48 })
+    $markX = ($unitWidth - $markSize) / 2
+    $markY = if ($Width -eq $Height) { $unitHeight * 0.09 } else { $unitHeight * 0.19 }
+    $drawing.PushTransform([System.Windows.Media.TranslateTransform]::new($markX, $markY))
+    $drawing.PushTransform([System.Windows.Media.ScaleTransform]::new(($markSize / 128), ($markSize / 128)))
+    foreach ($path in $paths) {
+        $drawing.DrawGeometry($ink, $null, [System.Windows.Media.Geometry]::Parse($path.GetAttribute('d')))
+    }
+    $drawing.Pop()
+    $drawing.Pop()
+
+    $title = 'ClipSync'
+    $em = $unitWidth * 0.112
+    $tracking = $em * -0.018
+    $glyphs = foreach ($character in $title.ToCharArray()) {
+        $glyph = [uint16]$displayFont.CharacterToGlyphMap[[int]$character]
+        if (!$glyph) { throw "Missing glyph in the bundled font." }
+        [pscustomobject]@{
+            Index = $glyph
+            Advance = $displayFont.AdvanceWidths[$glyph] * $em
+        }
+    }
+    $titleWidth = ($glyphs | Measure-Object -Property Advance -Sum).Sum + ($glyphs.Count - 1) * $tracking
+    $x = ($unitWidth - $titleWidth) / 2
+    $baseline = $markY + $markSize + $em * 1.04
+    $titleBrush = Cover-Brush '#f5f5f6'
+    foreach ($glyph in $glyphs) {
+        $drawing.PushTransform([System.Windows.Media.TranslateTransform]::new($x, $baseline))
+        $drawing.DrawGeometry($titleBrush, $null, $displayFont.GetGlyphOutline($glyph.Index, $em, $em))
+        $drawing.Pop()
+        $x += $glyph.Advance + $tracking
+    }
+    $drawing.Pop()
+    $drawing.Close()
+
+    $bitmap = [System.Windows.Media.Imaging.RenderTargetBitmap]::new(
+        $Width, $Height, 96, 96, [System.Windows.Media.PixelFormats]::Pbgra32)
+    $bitmap.Render($visual)
+    $encoder = [System.Windows.Media.Imaging.PngBitmapEncoder]::new()
+    $encoder.Frames.Add([System.Windows.Media.Imaging.BitmapFrame]::Create($bitmap))
+    $stream = [System.IO.File]::Create($Destination)
+    try { $encoder.Save($stream) } finally { $stream.Dispose() }
+}
+
+Write-ClipSyncCover (Join-Path $listing 'poster-1440x2160.png') 1440 2160
+Write-ClipSyncCover (Join-Path $listing 'box-2160x2160.png') 2160 2160

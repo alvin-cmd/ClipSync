@@ -104,6 +104,7 @@ $msix = Join-Path $dist "ClipSync-$channel-x64.msix"
 Get-ChildItem $bundle -File -Recurse | ForEach-Object { $_.LastWriteTimeUtc = [DateTime]::UnixEpoch.AddSeconds(946684800) }
 & "$sdk/makeappx.exe" pack /o /h SHA256 /d $bundle /p $msix > "$bundle-pack.log"
 if ($LASTEXITCODE) { Get-Content "$bundle-pack.log" -Tail 12; throw 'MakeAppx failed.' }
+& "$PSScriptRoot/Normalize-Msix.ps1" -Path $msix
 
 $record = Join-Path $dist 'build.json'
 [ordered]@{
