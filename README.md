@@ -41,7 +41,8 @@ Each player runs ClipSync with ShadowPlay, Discord Clips, Medal, OBS Studio, Ste
 
 > <img src="docs/labels/important.svg" height="22" alt="Important">
 >
-> **Sharing is manual by default.** Anyone in the lobby can request a save. Direct connections may reveal your [public IP](docs/README.md#privacy).
+> **Sharing is manual by default.** Anyone in the lobby can request a save.\
+> Direct connections may reveal your [public IP](docs/README.md#privacy).
 
 ## Lobby and clip sharing
 
