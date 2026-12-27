@@ -229,7 +229,8 @@ impl ClipSync {
         }
     }
 
-    fn shortcut_controls(&mut self, ui: &mut Ui, area: Rect, busy: bool) {
+    /// Return whether a shortcut error is already visible next to the fields.
+    fn shortcut_controls(&mut self, ui: &mut Ui, area: Rect, busy: bool) -> bool {
         let Some(app) = self.settings.recorder else {
             label(
                 ui,
@@ -239,7 +240,7 @@ impl ClipSync {
                 font(14.),
                 QUIET,
             );
-            return;
+            return false;
         };
         let mut fields = ui.new_child(egui::UiBuilder::new().id_salt("shortcuts"));
         setup::guard_shortcut_escape(&fields);
@@ -286,6 +287,37 @@ impl ClipSync {
             self.message = None;
         }
         self.preferences.capturing = shortcut_focused(&fields);
+        // The footer may be below the fold. Flag a conflicting pair in place.
+        if !busy
+            && app != Recorder::Obs
+            && let Ok(save) = self.settings.key.parse::<crate::shortcut::Shortcut>()
+            && self
+                .settings
+                .group
+                .parse::<crate::shortcut::Shortcut>()
+                .ok()
+                == Some(save)
+        {
+            for offset in [9., 74.] {
+                let area = r(left, y + offset, width, 44.);
+                ui.painter().rect_stroke(
+                    rect(ui, area),
+                    8,
+                    Stroke::new(hair(ui), ERROR),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            label(
+                ui,
+                left,
+                y + 63.,
+                "Choose two different shortcuts.",
+                font(12.),
+                ERROR,
+            );
+            return ui.clip_rect().contains_rect(r(left, y + 54., width, 18.));
+        }
+        false
     }
 
     fn folder_controls(&mut self, ui: &mut Ui, x: f32, cy: f32, width: f32, busy: bool) {
@@ -347,6 +379,7 @@ impl ClipSync {
         let w = b.width();
         let narrow = w < 780.;
         let footer = b.bottom() - 84.;
+        let mut inline_error = false;
         let y = if first {
             heading(ui, x, top + 48., "Clip sharing", 31.);
             steps(ui, end - 142., top + 48., 3);
@@ -355,7 +388,7 @@ impl ClipSync {
                 x,
                 top + 81.,
                 w,
-                "Your recorder saves clips on this PC. Choose how to share them.",
+                "Your recorder saves clips on this PC.",
                 SECONDARY,
             );
             top + 155.
@@ -399,7 +432,7 @@ impl ClipSync {
                 strong(17.),
                 FG,
             );
-            self.shortcut_controls(ui, fields, busy);
+            inline_error = self.shortcut_controls(ui, fields, busy);
             fields.bottom() + 37.
         };
 
@@ -500,6 +533,8 @@ impl ClipSync {
             Some((msg.to_string(), ERROR))
         } else if waiting {
             Some(("Connecting to lobby…".into(), SECONDARY))
+        } else if inline_error {
+            None
         } else if self.settings.recorder.is_some()
             && let Err(e) = &route
         {

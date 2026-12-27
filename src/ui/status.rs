@@ -58,13 +58,23 @@ impl Indicator {
         };
         Self { label, dot, help }
     }
+    pub(super) fn tooltip(&self, hit: &egui::Response) {
+        let mut tip = egui::Tooltip::for_enabled(hit).width(290.).gap(7.);
+        // Keep help outside the tile grid and above the shortcut list.
+        if hit.rect.center().y < hit.ctx.screen_rect().height() * 0.62 {
+            tip.popup = tip.popup.align(egui::emath::RectAlign::TOP);
+        }
+        tip.show(|ui| {
+            ui.label(self.help);
+        });
+    }
+
     pub(super) fn explain(&self, ui: &Ui, zone: Rect) {
-        ui.interact(
+        self.tooltip(&ui.interact(
             zone,
             ui.id().with(("recording-help", self.label)),
             Sense::hover(),
-        )
-        .on_hover_text(self.help);
+        ));
     }
     pub fn draw(&self, ui: &Ui, x: f32, y: f32, fg: Color32) {
         ui.painter()

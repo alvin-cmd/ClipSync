@@ -185,7 +185,15 @@ fn primary(
     }
 }
 
-fn invite(ui: &mut Ui, area: Rect, room: &Welcome, copied: &mut Option<Instant>) -> bool {
+const INVITE_COPIED: &str = "Full invite copied. Share it privately.";
+
+fn invite(
+    ui: &mut Ui,
+    area: Rect,
+    room: &Welcome,
+    copied: &mut Option<Instant>,
+    full_copied: bool,
+) -> bool {
     let x = area.left();
     let y = area.top();
     let available = !room.code.is_empty();
@@ -261,9 +269,14 @@ fn invite(ui: &mut Ui, area: Rect, room: &Welcome, copied: &mut Option<Instant>)
         r(x, y + 82., area.width().min(176.), 36.),
         "Copy full invite",
         Normal,
-        Some(Glyph::Clipboard),
+        Some(if full_copied {
+            Glyph::Check
+        } else {
+            Glyph::Clipboard
+        }),
     ) {
         ui.ctx().copy_text(room.invite.clone());
+        *copied = None;
         full = true;
     }
     full
@@ -376,14 +389,35 @@ fn recorder_status(ui: &mut Ui, area: Rect, report: Option<Report>, me: bool, op
         }
     });
 }
-fn actions_menu(ui: &mut Ui, at: egui::Pos2, slot: u8) -> (bool, bool) {
-    let show = egui::Area::new(ui.id().with(("member-actions", slot)))
+fn actions_menu(
+    ui: &mut Ui,
+    row: Rect,
+    footer: f32,
+    member: &shortroom::Member,
+    keyboard_open: bool,
+) -> (bool, bool) {
+    // The popup can cover a different row. Always name the actual target.
+    let title = format!("Kick {}", member.name);
+    let mut job =
+        egui::text::LayoutJob::simple(title.clone(), medium(14.), ERROR, row.width() - 70.);
+    job.wrap.break_anywhere = true;
+    let text = ui.painter().layout_job(job);
+    let size = vec2(
+        (text.size().x + 68.).max(142.),
+        (text.size().y + 28.).max(48.),
+    );
+    let y = if row.bottom() + size.y + 8. < footer.min(ui.clip_rect().bottom()) {
+        row.bottom() + 2.
+    } else {
+        row.top() - size.y - 2.
+    };
+    let show = egui::Area::new(ui.id().with(("member-actions", member.slot)))
         .order(egui::Order::Foreground)
-        .fixed_pos(at)
+        .fixed_pos(pos2(row.right() - size.x, y))
         .fade_in(false)
         .movable(false)
         .show(ui.ctx(), |ui| {
-            let bounds = Rect::from_min_size(ui.min_rect().min, vec2(158., 48.));
+            let bounds = Rect::from_min_size(ui.min_rect().min, size);
             ui.set_min_size(bounds.size());
             lift(ui, bounds, 8);
             box_at(ui, bounds, 8, SURFACE, OUTLINE);
@@ -391,9 +425,10 @@ fn actions_menu(ui: &mut Ui, at: egui::Pos2, slot: u8) -> (bool, bool) {
             let hit = ui
                 .interact(area, ui.id().with("kick"), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
-            hit.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Kick player")
-            });
+            hit.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &title));
+            if keyboard_open {
+                hit.request_focus();
+            }
             let hover = tween(ui, hit.id, hit.hovered() || hit.has_focus());
             let fg = mix(ERROR, Color32::from_rgb(255, 152, 152), hover);
             ui.painter()
@@ -405,20 +440,33 @@ fn actions_menu(ui: &mut Ui, at: egui::Pos2, slot: u8) -> (bool, bool) {
                 17.,
                 fg,
             );
-            label(
-                ui,
-                area.left() + 40.,
-                area.center().y,
-                "Kick player",
-                medium(14.),
+            ui.painter().galley_with_override_text_color(
+                snap(
+                    ui,
+                    pos2(area.left() + 40., area.center().y - text.size().y / 2.),
+                ),
+                text,
                 fg,
             );
-            hit.clicked()
+            focus(ui, area, hit.has_focus());
+            // Holding Enter to open the menu must never also kick the player.
+            !keyboard_open
+                && hit.clicked()
+                && !ui.input(|i| {
+                    i.events.iter().any(|e| {
+                        matches!(
+                            e,
+                            egui::Event::Key {
+                                key: egui::Key::Enter | egui::Key::Space,
+                                repeat: true,
+                                pressed: true,
+                                ..
+                            }
+                        )
+                    })
+                })
         });
-    (
-        show.inner,
-        show.response.clicked_elsewhere() || ui.input(|i| i.key_pressed(egui::Key::Escape)),
-    )
+    (show.inner, show.response.clicked_elsewhere())
 }
 
 fn waiting(ui: &mut Ui, bounds: Rect, locked: bool, has_code: bool) {
@@ -511,6 +559,16 @@ impl ClipSync {
         let pad = if b.width() < 620. { 17. } else { 23. };
         let x = left.left() + pad;
         let y = left.top() + 22.;
+        let invite_feedback = matches!(&self.message, Some((msg, false)) if msg == INVITE_COPIED);
+        let full_copied = invite_feedback
+            && self.feedback.is_some_and(|time| {
+                let remaining = Duration::from_millis(1600).saturating_sub(time.elapsed());
+                if remaining.is_zero() {
+                    return false;
+                }
+                ui.ctx().request_repaint_after(remaining);
+                true
+            });
         if invite(
             ui,
             r(
@@ -525,9 +583,14 @@ impl ClipSync {
             ),
             room,
             &mut self.copied,
+            full_copied,
         ) {
             self.feedback = Some(Instant::now());
-            self.message = Some(("Full invite copied. Share it privately.".into(), false));
+            self.message = Some((INVITE_COPIED.into(), false));
+            ui.ctx().request_repaint();
+        } else if invite_feedback && self.copied.is_some() {
+            self.feedback = None;
+            self.message = None;
         }
         let sx = if wide { x } else { x + 221. };
         let sy = if wide { y + 170. } else { y + 4. };
@@ -694,12 +757,8 @@ impl ClipSync {
                 };
                 recorder_status(ui, r(start, cy - 17., 34., 34.), report, me, opacity);
                 if allow {
-                    if mini(
-                        ui,
-                        r(right - 36., cy - 16., 32., 32.),
-                        &format!("Actions for {}", m.name),
-                        Glyph::More,
-                    ) {
+                    let tip = format!("Actions for {}", m.name);
+                    if mini(ui, r(right - 36., cy - 16., 32., 32.), &tip, Glyph::More) {
                         self.removing = if self.removing == Some(m.slot) {
                             None
                         } else {
@@ -712,25 +771,19 @@ impl ClipSync {
                         self.removing = None;
                     }
                     if self.removing == Some(m.slot) {
-                        let limit = footer.min(ui.clip_rect().bottom());
-                        at = Some((
-                            pos2(
-                                right - 158.,
-                                if row.bottom() + 56. < limit {
-                                    row.bottom() + 2.
-                                } else {
-                                    row.top() - 50.
-                                },
-                            ),
-                            m,
-                        ));
+                        at = Some((row, m, ui.id().with(tip.as_str())));
                     }
                 }
             });
         }
-        if let Some((point, member)) = at {
-            let (kick, outside) = actions_menu(ui, point, member.slot);
-            if kick {
+        if let Some((row, member, trigger)) = at {
+            let keyboard_open = changed
+                && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
+            let (kick, outside) = actions_menu(ui, row, footer, member, keyboard_open);
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                ui.memory_mut(|m| m.request_focus(trigger));
+                self.removing = None;
+            } else if kick && !changed {
                 action = Some(Action::Remove(member.slot, member.peer.clone()));
                 self.removing = None;
             } else if outside && !changed {
@@ -796,7 +849,7 @@ impl ClipSync {
                 && self
                     .message
                     .as_ref()
-                    .is_some_and(|(m, _)| m.contains("copied."))
+                    .is_some_and(|(m, _)| m == INVITE_COPIED)
             {
                 Glyph::Success
             } else {

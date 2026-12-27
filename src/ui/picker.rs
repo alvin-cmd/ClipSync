@@ -121,7 +121,6 @@ impl ClipSync {
             }
             let selected = self.settings.recorder == Some(app);
             let name = match app {
-                Recorder::Other => "Custom hotkey",
                 Recorder::Moments => "SteelSeries GG",
                 Recorder::Nvidia if tile_w < 270. => "ShadowPlay",
                 _ => app.name(),
@@ -210,7 +209,7 @@ impl ClipSync {
                 mix(Color32::from_gray(220), FG, live.max(hover).max(on)),
             );
             status.draw(ui, tx, cy + 13., mix(QUIET, Color32::from_gray(199), live));
-            hit.on_hover_text(status.help);
+            status.tooltip(&hit);
             if on > 0. {
                 let p = pos2(tile.right() - 16., tile.top() + 16.);
                 ui.painter()

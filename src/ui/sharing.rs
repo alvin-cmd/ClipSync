@@ -77,13 +77,15 @@ pub(super) fn folder_path(ui: &Ui, path: &Path, x: f32, cy: f32, width: f32) {
             }
         }
     }
+    if shown != full {
+        ui.interact(
+            r(x, cy - 13., width, 26.),
+            ui.id().with("shared-folder"),
+            Sense::hover(),
+        )
+        .on_hover_text(full);
+    }
     clipped(ui, x, cy, width, shown);
-    ui.interact(
-        r(x, cy - 13., width, 26.),
-        ui.id().with("shared-folder"),
-        Sense::hover(),
-    )
-    .on_hover_text(full);
 }
 
 impl ClipSync {

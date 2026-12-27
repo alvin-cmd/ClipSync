@@ -159,7 +159,10 @@ fn compact_picker_keeps_keyboard_selection_in_view() {
             reached_last_row = true;
         }
         assert!(
-            hit.rect.top() >= 0. && hit.rect.bottom() <= size[1] + 1.,
+            (id == Id::new("settings-gear")
+                || (1..=3).any(|n| id == Id::new(("caption", n)))
+                || hit.rect.top() >= window::BAR)
+                && hit.rect.bottom() <= size[1] + 1.,
             "off-screen keyboard target {:?}",
             hit.rect
         );
@@ -503,6 +506,25 @@ fn create_join_pause_leave_and_rejoin_via_full_invite() {
     guest.wait_for(|a| !a.locked);
     host.ctx.style_mut(|s| s.animation_time = 0.);
     host.frame(vec![]);
+    host.click(956., 224.);
+    assert!(host.app.removing.is_some());
+    host.press(Key::Escape);
+    assert!(host.app.removing.is_none());
+    // egui derives repeats from consecutive key-down events, before key-up.
+    for key in [Key::Enter, Key::Space] {
+        for pressed in [true, true, true, false] {
+            host.frame(vec![Input::Key {
+                key,
+                physical_key: Some(key),
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }]);
+            assert!(host.app.removing.is_some());
+        }
+        host.press(Key::Escape);
+        assert!(host.app.removing.is_none());
+    }
     host.click(956., 224.);
     assert!(host.app.removing.is_some());
     host.frame(vec![]);

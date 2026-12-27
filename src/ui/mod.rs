@@ -486,14 +486,18 @@ impl ClipSync {
                 let mut viewport = ui.new_child(
                     egui::UiBuilder::new()
                         .id_salt("pages")
-                        .max_rect(Rect::from_min_max(top.left_bottom(), area.max)),
+                        // Keep the entire scrollbar inside the native resize border.
+                        .max_rect(Rect::from_min_max(
+                            top.left_bottom(),
+                            area.max - vec2(8., 0.),
+                        )),
                 );
                 let page = self.page;
                 egui::ScrollArea::vertical()
                     .id_salt(page)
                     .auto_shrink([false, false])
                     .show(&mut viewport, |ui| {
-                        let available = ui.max_rect().width();
+                        let available = area.width();
                         let pad = if available >= 920. {
                             48.
                         } else if available >= 740. {
@@ -510,6 +514,7 @@ impl ClipSync {
                             Page::Home => 562.,
                             Page::Setup if w < 740. => 686.,
                             Page::Setup => 538.,
+                            Page::Preferences if self.first_run && self.previous.is_none() => 560.,
                             Page::Preferences if w < 780. => 760.,
                             Page::Preferences => 560.,
                             Page::Room if w < 645. => 818.,
