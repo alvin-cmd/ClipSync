@@ -63,6 +63,33 @@ These Windows captures use sample data. The invite codes, player names and clips
 
 [Choose a clip or folder](screens/clips.png) · [Sending](screens/firstclip.png) · [Queue](screens/sending.png) · [Narrow window](screens/narrow-review.png)
 
+## Verify the download
+
+Download the [Windows x64 ZIP](https://github.com/alvin-cmd/ClipSync/releases/download/v0.1.0-alpha.5/ClipSync-Windows-x64.zip) and [SHA256SUMS.txt](https://github.com/alvin-cmd/ClipSync/releases/download/v0.1.0-alpha.5/SHA256SUMS.txt) from the same release. In the download folder, run the following command and compare the hash with the ZIP entry.
+
+```powershell
+Get-FileHash .\ClipSync-Windows-x64.zip -Algorithm SHA256
+```
+
+With the [GitHub CLI](https://cli.github.com/) installed, verify that the archive came from ClipSync’s Windows build on `main`.
+
+```powershell
+gh attestation verify .\ClipSync-Windows-x64.zip `
+  --repo alvin-cmd/ClipSync `
+  --signer-workflow alvin-cmd/ClipSync/.github/workflows/windows.yml `
+  --source-ref refs/heads/main
+```
+
+You can run the same checks on `ClipSync.exe` after extraction. If a check fails, stop and compare your download with the [release files](https://github.com/alvin-cmd/ClipSync/releases/tag/v0.1.0-alpha.5) before opening the app.
+
+## Code signing policy
+
+[@alvin-cmd](https://github.com/alvin-cmd) maintains the code, reviews contributions and approves releases. The [Windows build](../.github/workflows/windows.yml) compiles the locked dependencies and runs local tests on GitHub Actions. It attaches signed build records to the ZIP and executable.
+
+This alpha has no Authenticode signature. Windows may show **Unknown publisher**. ClipSync is seeking free code signing from [SignPath.io](https://signpath.io/) with a certificate from the [SignPath Foundation](https://signpath.org/). SignPath has not signed this release.
+
+Read the [privacy policy](README.md#privacy) before joining a lobby. For testing limits, see the [remaining release checks](engineering-audit.md#release-checks-still-required).
+
 ## Development
 
 [Build the Windows app](../README.md#get-started), then run these checks in PowerShell from the repository root.

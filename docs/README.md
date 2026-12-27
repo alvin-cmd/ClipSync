@@ -78,6 +78,8 @@ After a save request, ClipSync looks for one new, finished video in the selected
 
 **Only join people you trust.** Every lobby member can trigger a local save. Guests connect to the host, and a direct connection can reveal each side’s public IP. Members see names, peer IDs, recorder choices and reported statuses.
 
+Creating or joining a lobby uses [iroh’s public lookup and relay services](https://docs.rs/iroh/1.7.0/iroh/). Hosting publishes a temporary lookup record for the short invite. Connections to these services expose network metadata such as your IP address. Keep invites private and end the lobby when you finish playing.
+
 The host receives an approved clip and forwards it to the other players. ClipSync uses [Shortroom](../vendor/README.md) and [iroh](https://docs.rs/iroh/1.7.0/iroh/) for lobby discovery, encrypted connections and control messages. It checks for a direct path before sending each chunk. A path change can reroute data already in flight.
 
 Trust the host with your videos and delivery counts. Upload progress counts locally queued bytes. Delivery counts reflect receipts. Pausing, leaving or changing the roster can stop a transfer, but copies already delivered cannot be recalled. Files never open automatically. Only play files from people you trust.
@@ -122,7 +124,7 @@ Click **×** to keep ClipSync running in the tray. Click the tray icon to reopen
 
 ## Updates and removal
 
-ClipSync is portable. Exit from the tray and replace `clipsync.exe` with a newer build to update. To uninstall, delete the executable. Check your inbox before removing `%LOCALAPPDATA%\ClipSync`. Your recorder keeps the original files in its own folder.
+ClipSync is portable. Exit from the tray and replace `clipsync.exe` with a newer build to update. To uninstall, delete the extracted app folder after moving out any files you want to keep. Check your inbox before removing `%LOCALAPPDATA%\ClipSync`. Your recorder keeps the original files in its own folder.
 
 Windows may retain the notification registration under `HKCU\Software\Classes\AppUserModelId\ClipSync.Desktop`.
 

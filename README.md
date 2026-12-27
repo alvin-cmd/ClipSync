@@ -21,10 +21,18 @@
   <a href="docs/verification.md">All screenshots</a> ·
   <a href="docs/README.md#troubleshooting">Help</a> ·
   <a href="docs/verification.md#development">Checks</a> ·
-  <a href="THIRD_PARTY_NOTICES.md">Credits</a>
+  <a href="THIRD_PARTY_NOTICES.md">Credits</a> ·
+  <a href="LICENSE">MIT license</a>
 </p>
 
 ## Get started
+
+**[Download the Windows x64 alpha](https://github.com/alvin-cmd/ClipSync/releases/download/v0.1.0-alpha.5/ClipSync-Windows-x64.zip)** · [Release notes](https://github.com/alvin-cmd/ClipSync/releases/tag/v0.1.0-alpha.5) · [Code signing policy](docs/verification.md#code-signing-policy)
+
+Extract the ZIP and open `ClipSync.exe`. This portable preview has no Windows publisher signature. [Verify the download](docs/verification.md#verify-the-download) or build it yourself.
+
+<details>
+<summary>Build from source</summary>
 
 Build the Windows x64 alpha from the repository root. You’ll need Rust 1.94 or newer, Visual C++ Build Tools and the Windows SDK.
 
@@ -32,6 +40,8 @@ Build the Windows x64 alpha from the repository root. You’ll need Rust 1.94 or
 cargo build --release --locked
 .\target\release\clipsync.exe
 ```
+
+</details>
 
 Each player runs ClipSync with ShadowPlay, Discord Clips, Medal, OBS Studio, SteelSeries GG or [another recorder](docs/README.md#recorders).
 
