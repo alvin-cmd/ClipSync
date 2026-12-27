@@ -8,6 +8,7 @@ static LOCAL_DISCOVERY: std::sync::Mutex<()> = std::sync::Mutex::new(());
 struct Preview {
     app: ClipSync,
     ctx: Context,
+    clipboard: Option<String>,
 }
 
 impl Preview {
@@ -19,6 +20,7 @@ impl Preview {
         let mut view = Preview {
             app: ClipSync::init(&ctx, settings, found),
             ctx,
+            clipboard: None,
         };
         view.frame(vec![]);
         view.frame(vec![]);
@@ -31,7 +33,12 @@ impl Preview {
             events,
             ..Default::default()
         };
-        let _ = self.ctx.run(input, |ctx| self.app.draw(ctx));
+        let frame = self.ctx.run(input, |ctx| self.app.draw(ctx));
+        for cmd in frame.platform_output.commands {
+            if let egui::OutputCommand::CopyText(text) = cmd {
+                self.clipboard = Some(text);
+            }
+        }
     }
 
     fn click(&mut self, x: f32, y: f32) {
@@ -228,12 +235,20 @@ fn create_join_pause_leave_and_rejoin_via_full_invite() {
     };
     let mut host = player("Host");
     let mut guest = player("Guest");
+    let folder = tempfile::tempdir().unwrap();
+    host.app.settings.clip_folder = Some(folder.path().to_owned());
+    host.app.settings.prefer_auto = true;
     host.click(560., 285.);
     host.wait_for(|a| a.page == Page::Room);
     let room = host.app.room.as_ref().unwrap();
     let code = room.code.clone();
     let full = room.invite.clone();
     assert!(!code.is_empty());
+    host.frame(vec![]);
+    host.click(125., 159.);
+    assert_eq!(host.clipboard.as_ref(), Some(&code));
+    host.click(130., 210.);
+    assert_eq!(host.clipboard.as_ref(), Some(&full));
     guest.click(445., 430.);
     guest.frame(vec![Input::Paste(format!(
         "https://example.test/join/{code}"
@@ -241,6 +256,16 @@ fn create_join_pause_leave_and_rejoin_via_full_invite() {
     guest.press(Key::Enter);
     guest.wait_for(|a| a.page == Page::Room);
     host.wait_for(|a| a.room.as_ref().is_some_and(|r| r.members.len() == 2));
+    assert!(!host.app.session.as_ref().unwrap().clips.view().automatic);
+    host.click(333., 433.);
+    host.frame(vec![]);
+    assert_eq!(host.app.page, Page::Clips);
+    assert!(host.app.sharing.confirm);
+    host.click(881., 299.);
+    assert!(host.app.session.as_ref().unwrap().clips.view().automatic);
+    host.click(886., 299.);
+    assert!(!host.app.session.as_ref().unwrap().clips.view().automatic);
+    host.press(Key::Escape);
     guest.click(551., 595.);
     assert_eq!(guest.app.page, Page::Clips);
     guest.press(Key::Escape);

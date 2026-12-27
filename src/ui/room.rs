@@ -764,7 +764,7 @@ impl ClipSync {
             ("Automatic sharing is on for these players.", false)
         } else {
             (
-                "Anyone can request a clip. Open Clips to review yours before sharing.",
+                "Anyone can request a clip. Review yours in Clips before sharing.",
                 false,
             )
         };

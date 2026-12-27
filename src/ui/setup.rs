@@ -447,7 +447,7 @@ impl ClipSync {
             ui,
             x + 32.,
             fy + 46.,
-            "Choose Manual or Automatic in Settings. To change it in a lobby, open Clips.",
+            "Change sharing in Settings or open Clips in a lobby.",
             font(13.),
             QUIET,
         );

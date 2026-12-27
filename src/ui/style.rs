@@ -194,11 +194,13 @@ pub fn center(ui: &Ui, pos: Pos2, text: impl ToString, face: FontId, color: Colo
     let g = ui.painter().layout_no_wrap(text.to_string(), face, color);
     ui.painter().galley(snap(ui, pos - g.size() / 2.), g, color);
 }
-pub fn paragraph(ui: &Ui, x: f32, y: f32, w: f32, text: &str, color: Color32) {
+pub fn paragraph(ui: &Ui, x: f32, y: f32, w: f32, text: &str, color: Color32) -> f32 {
     let mut job = text::LayoutJob::simple(text.into(), font(14.), color, w);
     job.sections[0].format.line_height = Some(21.);
     let galley = ui.painter().layout_job(job);
+    let height = galley.size().y;
     ui.painter().galley(snap(ui, pos2(x, y)), galley, color);
+    height
 }
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let f = |i: u8, j: u8| (i as f32 + (j as f32 - i as f32) * t).round() as u8;

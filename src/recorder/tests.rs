@@ -75,6 +75,29 @@ fn recorder_status_tracks_install_launch_exit_and_relaunch() -> Result<()> {
 }
 
 #[test]
+fn automatic_sharing_is_opt_in_and_bound_to_the_recorder() -> Result<()> {
+    let fixtures = Fixtures::new()?;
+    let path = fixtures.0.join("settings.json");
+    std::fs::write(
+        &path,
+        br#"{"recorder":"Discord","key":"Alt+C","group":"F9"}"#,
+    )?;
+    let mut profile = Settings::load_from(&path).unwrap();
+    assert!(!profile.prefer_auto);
+    profile.prefer_auto = true;
+    profile.save_to(&path)?;
+    assert!(!Settings::load_from(&path).unwrap().prefer_auto);
+    profile.clip_folder = Some(fixtures.0.clone());
+    profile.save_to(&path)?;
+    let mut restored = Settings::load_from(&path).unwrap();
+    assert!(restored.prefer_auto);
+    assert_eq!(restored.clip_folder, profile.clip_folder);
+    restored.select(Recorder::Medal);
+    assert!(!restored.prefer_auto && restored.clip_folder.is_none());
+    Ok(())
+}
+
+#[test]
 fn settings_survive_replacement_and_recover_from_damaged_files() -> Result<()> {
     let fixtures = Fixtures::new()?;
     let path = fixtures.0.join("ClipSync").join("settings.json");

@@ -97,8 +97,9 @@ impl ClipSync {
         } else {
             format!("Sharing with {names}")
         };
-        paragraph(ui, x, top + 30., w, &audience, SECONDARY);
-        let y = top + if compact { 135. } else { 92. };
+        // All recipients must stay visible, even with seven long names.
+        let names_height = paragraph(ui, x, top + 30., w, &audience, SECONDARY);
+        let y = top + (names_height + 52.).max(92.);
         let section_h = if compact { 210. } else { 156. };
         frame(ui, r(x, y, w, section_h), PANEL, EDGE);
         let left = x + 22.;
@@ -273,12 +274,15 @@ impl ClipSync {
                 SECONDARY,
             );
         }
-        let fy = b.bottom() - 76.;
-        if let Some(err) = &panel.error {
-            paragraph(ui, x, y + height + 13., w, err, ERROR);
+        let message_height = if let Some(err) = &panel.error {
+            paragraph(ui, x, y + height + 13., w, err, ERROR)
         } else if !view.message.is_empty() {
-            paragraph(ui, x, y + height + 13., w, &view.message, SECONDARY);
-        }
+            paragraph(ui, x, y + height + 13., w, &view.message, SECONDARY)
+        } else {
+            0.
+        };
+        let fy = (b.bottom() - 76.).max(y + height + 25. + message_height);
+        ui.expand_to_include_rect(r(x, fy, w, 76.));
         line(ui, x, right, fy);
         let back = style::action(
             ui,

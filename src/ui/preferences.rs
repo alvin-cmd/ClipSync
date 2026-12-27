@@ -189,7 +189,7 @@ impl ClipSync {
         let path = self.settings.clip_folder.as_ref();
         label(ui, x, fy - 11., "Recorder folder", medium(15.), FG);
         let hint = if self.settings.prefer_auto {
-            "Choose a dedicated folder to enable automatic sharing."
+            "Choose a folder for game clips only."
         } else {
             "Optional. Find new clips for review."
         };
