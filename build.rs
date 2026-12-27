@@ -7,7 +7,7 @@ fn main() -> std::io::Result<()> {
             .set_icon("assets/clipsync.ico")
             .set_manifest_file("assets/ClipSync.manifest")
             .set("ProductName", "ClipSync")
-            .set("FileDescription", "ClipSync · Shared replay shortcut")
+            .set("FileDescription", "ClipSync")
             .set("OriginalFilename", "ClipSync.exe")
             .compile()?;
     }
