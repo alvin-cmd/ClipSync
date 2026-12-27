@@ -17,6 +17,13 @@
   </picture>
 </p>
 
+<p align="center">
+  <a href="docs/verification.md">All screenshots</a> ·
+  <a href="docs/README.md#troubleshooting">Help</a> ·
+  <a href="docs/verification.md#development">Checks</a> ·
+  <a href="THIRD_PARTY_NOTICES.md">Credits</a>
+</p>
+
 ## Get started
 
 Build the Windows x64 alpha from the repository root. You’ll need Rust 1.94 or newer, Visual C++ Build Tools and the Windows SDK.
@@ -41,11 +48,4 @@ Each player runs ClipSync with ShadowPlay, Discord Clips, Medal, OBS Studio, Ste
 <p align="center">
   <a href="docs/screens/lobby.png"><picture><source media="(max-width: 710px)" srcset="docs/screens/lobby.png" width="460"><img src="docs/screens/lobby.png" width="49%" alt="Four players in one lobby using Discord Clips, OBS, ShadowPlay and Medal"></picture></a>
   <a href="docs/screens/review.png"><picture><source media="(max-width: 710px)" srcset="docs/screens/review.png" width="460"><img src="docs/screens/review.png" width="49%" alt="Review a clip before sending it to the other three players"></picture></a>
-</p>
-
-<p align="center">
-  <a href="docs/verification.md">All screenshots</a> ·
-  <a href="docs/README.md#troubleshooting">Help</a> ·
-  <a href="docs/verification.md#development">Checks</a> ·
-  <a href="THIRD_PARTY_NOTICES.md">Credits</a>
 </p>
