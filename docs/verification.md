@@ -92,7 +92,20 @@ Read the [privacy policy](README.md#privacy) before joining a lobby. For testing
 
 ## Development
 
-[Build the Windows app](../README.md#get-started), then run these checks in PowerShell from the repository root.
+### Build from source
+
+On Windows x64, install Rust 1.94 or newer, Visual C++ Build Tools and the Windows SDK. Run these commands in PowerShell from the repository root.
+
+```powershell
+cargo build --release --locked
+.\target\release\clipsync.exe
+```
+
+For the portable ZIP, follow the [Windows installation instructions](../README.md#install-on-windows).
+
+### Run the checks
+
+From the same directory, run the following commands in PowerShell.
 
 ```powershell
 cargo fmt --check
