@@ -1,13 +1,8 @@
 use super::*;
+use media::{Edge, Track};
+mod handles;
 mod paint;
 mod scale;
-
-#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Track {
-    #[default]
-    Video,
-    Audio,
-}
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum Tool {
@@ -21,7 +16,8 @@ enum Action {
     Split(i64),
     Delete,
     Separate,
-    MutePiece,
+    Toggle(usize),
+    Trim(Edge, i64),
     Audio,
     Undo,
     Redo,
@@ -44,6 +40,7 @@ pub(super) struct Editor {
     undo: Vec<Version>,
     redo: Vec<Version>,
     context_time: i64,
+    trim: Option<handles::Drag>,
     pub dragging: bool,
 }
 
@@ -80,7 +77,14 @@ impl Editor {
         if self.track != Track::Audio {
             return None;
         }
-        Some(cut.audio.as_ref()?.get(self.selected?)?.muted)
+        Some(cut.audio.as_ref()?.get(self.selected?)?.muted || cut.silent)
+    }
+
+    fn mute_action(&self) -> Action {
+        match (self.track, self.selected) {
+            (Track::Audio, Some(i)) => Action::Toggle(i),
+            _ => Action::Audio,
+        }
     }
 
     fn split(&self, cut: &mut Cut, time: i64) -> Option<usize> {
@@ -99,7 +103,7 @@ impl Editor {
     }
 
     pub fn cancel_tool(&mut self) -> bool {
-        std::mem::take(&mut self.tool) != Tool::Pointer
+        self.trim.take().is_some() || std::mem::take(&mut self.tool) != Tool::Pointer
     }
 
     fn can_delete(&self, cut: &Cut) -> bool {
@@ -110,18 +114,7 @@ impl Editor {
     }
 
     fn range(&self, cut: &Cut) -> Option<Span> {
-        let i = self.selected?;
-        if self.track == Track::Audio {
-            let parts = cut.audio.as_ref()?;
-            let part = &parts.get(i)?.source;
-            let start: i64 = parts[..i]
-                .iter()
-                .map(|p| p.source.end - p.source.start)
-                .sum();
-            return Some(start..start + part.end - part.start);
-        }
-        cut.spans.get(i)?;
-        Some(cut.start(i)..cut.start(i + 1))
+        Some(cut.ranges(self.track, self.selected?)?.1)
     }
 
     fn apply(&mut self, action: Action, cut: &mut Cut, position: i64) -> Option<i64> {
@@ -130,6 +123,14 @@ impl Editor {
             position,
             selection: self.selected,
             track: self.track,
+        };
+        let action = if matches!(action, Action::Delete) && self.track == Track::Audio {
+            if self.selected_audio(cut)? {
+                return None;
+            }
+            Action::Toggle(self.selected?)
+        } else {
+            action
         };
         let next = match action {
             Action::Undo | Action::Redo => {
@@ -171,16 +172,30 @@ impl Editor {
                 self.tool = Tool::Pointer;
                 position
             }
-            Action::MutePiece | Action::Delete if self.track == Track::Audio => {
-                let part = cut.audio.as_mut()?.get_mut(self.selected?)?;
-                if cut.silent || (matches!(action, Action::Delete) && part.muted) {
-                    return None;
+            Action::Trim(edge, time) => {
+                let t = cut.trim(self.track, self.selected?, edge, time)?;
+                self.tool = Tool::Pointer;
+                match edge {
+                    Edge::Left => t,
+                    Edge::Right => (t - MIN / 2).max(0),
                 }
-                part.muted = !part.muted;
+            }
+            Action::Toggle(index) => {
+                let parts = cut.audio.as_mut()?;
+                let muted = parts.get(index)?.muted || cut.silent;
+                // An exception to a full-track mute must only restore this piece.
+                if cut.silent {
+                    for part in &mut *parts {
+                        part.muted = true;
+                    }
+                    cut.silent = false;
+                }
+                parts[index].muted = !muted;
+                self.track = Track::Audio;
+                self.selected = Some(index);
                 self.tool = Tool::Pointer;
                 self.range(cut)?.start.saturating_sub(SECOND / 4).max(0)
             }
-            Action::MutePiece => return None,
             Action::Delete => {
                 let index = self.selected?;
                 let before = cut.start(index);
@@ -191,7 +206,13 @@ impl Editor {
                 (before - SECOND / 2).clamp(0, (cut.duration() - SECOND / 2).max(0))
             }
             Action::Audio => {
-                cut.silent = !cut.silent;
+                if !cut.silent && cut.silent_output() {
+                    for part in cut.audio.as_mut()? {
+                        part.muted = false;
+                    }
+                } else {
+                    cut.silent = !cut.silent;
+                }
                 position
             }
         };
@@ -203,8 +224,8 @@ impl Editor {
         Some(next)
     }
 
-    fn keyboard(&mut self, ui: &Ui, time: i64, sound: bool, silent: bool) -> Option<Action> {
-        if !ui.is_enabled() || egui::Popup::is_any_open(ui.ctx()) {
+    fn keyboard(&mut self, ui: &Ui, time: i64, sound: bool) -> Option<Action> {
+        if !ui.is_enabled() || self.trim.is_some() || egui::Popup::is_any_open(ui.ctx()) {
             return None;
         }
         use egui::Modifiers as M;
@@ -219,13 +240,7 @@ impl Editor {
             } else if i.consume_key(M::NONE, Key::S) || i.consume_key(M::CTRL, Key::B) {
                 Some(Action::Split(time))
             } else if sound && i.consume_key(M::NONE, Key::M) {
-                Some(
-                    if !silent && self.track == Track::Audio && self.selected.is_some() {
-                        Action::MutePiece
-                    } else {
-                        Action::Audio
-                    },
-                )
+                Some(self.mute_action())
             } else {
                 if i.consume_key(M::NONE, Key::V) {
                     self.tool = Tool::Pointer;
@@ -256,7 +271,7 @@ impl Editor {
         if paint::tool(
             ui,
             tile(40.),
-            "Scissors (C)\nClick on a track to split there.",
+            "Scissors (C)\nClick to cut here. Press S to split at the playhead.",
             Glyph::Scissors,
             !pointer,
             true,
@@ -267,22 +282,11 @@ impl Editor {
                 Tool::Pointer
             };
         }
-        let split = self.split(&mut cut.clone(), position).is_some();
-        if paint::tool(
-            ui,
-            tile(80.),
-            "Split at playhead (S)",
-            Glyph::Split,
-            false,
-            split,
-        ) {
-            action = Some(Action::Split(position));
-        }
         let can_delete = self.can_delete(cut);
         let audio = self.selected_audio(cut);
         if paint::tool(
             ui,
-            tile(120.),
+            tile(80.),
             if self.track == Track::Audio {
                 "Silence segment (Del)"
             } else {
@@ -295,13 +299,13 @@ impl Editor {
             action = Some(Action::Delete);
         }
         ui.painter().vline(
-            area.left() + 166.,
+            area.left() + 126.,
             y + 6. ..=y + 28.,
             Stroke::new(hair(ui), OUTLINE),
         );
         if paint::tool(
             ui,
-            tile(177.),
+            tile(137.),
             "Undo (Ctrl+Z)",
             Glyph::Undo,
             false,
@@ -311,7 +315,7 @@ impl Editor {
         }
         if paint::tool(
             ui,
-            tile(217.),
+            tile(177.),
             "Redo (Ctrl+Y)",
             Glyph::Redo,
             false,
@@ -332,8 +336,6 @@ impl Editor {
             ("No audio", Glyph::Muted, None)
         } else if cut.audio.is_none() {
             ("Separate audio", Glyph::Wave, Some(Action::Separate))
-        } else if cut.silent {
-            ("Unmute track", Glyph::Muted, Some(Action::Audio))
         } else if let Some(muted) = audio {
             (
                 if muted {
@@ -342,8 +344,10 @@ impl Editor {
                     "Mute segment"
                 },
                 if muted { Glyph::Volume } else { Glyph::Muted },
-                Some(Action::MutePiece),
+                Some(self.mute_action()),
             )
+        } else if cut.silent_output() {
+            ("Unmute track", Glyph::Volume, Some(Action::Audio))
         } else {
             ("Mute track", Glyph::Muted, Some(Action::Audio))
         };
@@ -368,8 +372,10 @@ impl Editor {
         let range = self.range(cut);
         let short = area.width() < 605.;
         let audio = self.track == Track::Audio;
-        let text = if cut.silent && cut.audio.is_some() {
-            "Track muted. Click the speaker to restore sound."
+        let text = if self.trim.is_some() {
+            "Release to trim. Esc cancels."
+        } else if cut.silent && cut.audio.is_some() {
+            "Track muted. Right-click for track controls."
         } else if wave_error {
             "Waveform unavailable. Audio edits still work."
         } else if (!audio && cut.spans.len() >= 64)
@@ -384,19 +390,19 @@ impl Editor {
             }
         } else if let Some(muted) = self.selected_audio(cut) {
             if muted {
-                "Press M to unmute this segment."
+                "Drag either edge to trim. M unmutes this segment."
             } else {
-                "Press M to mute this segment."
+                "Drag either edge to trim. M mutes this segment."
             }
         } else if range.is_some() {
             if self.can_delete(cut) {
                 if short {
-                    "Press Delete to remove."
+                    "Drag an edge to trim. Delete removes the segment."
                 } else {
-                    "Press Delete or right-click the selected segment."
+                    "Drag either edge to trim. Press Delete to remove the segment."
                 }
             } else {
-                "Keep at least 0.1 seconds of video."
+                "Drag either edge to trim the video."
             }
         } else if audio {
             "Split the waveform and press M to mute a segment."
@@ -458,13 +464,13 @@ impl Editor {
                 if muted { "Unmute" } else { "Mute" },
                 "M",
                 if muted { Glyph::Volume } else { Glyph::Muted },
-                !cut.silent,
+                true,
             ) {
-                action = Some(Action::MutePiece);
+                action = Some(self.mute_action());
             }
             if paint::menu(
                 ui,
-                if cut.silent {
+                if cut.silent_output() {
                     "Unmute track"
                 } else {
                     "Mute track"
@@ -496,7 +502,7 @@ impl Viewer {
                 self.restart(ctx, time);
             } else {
                 if old.silent != new.silent {
-                    self.player.send(Command::Mute(self.muted || new.silent));
+                    self.player.send(Command::Mute(self.preview_muted()));
                 }
                 self.seek(time);
             }
@@ -508,9 +514,7 @@ impl Viewer {
     pub(super) fn edit_tools(&mut self, ui: &mut Ui, b: Rect) {
         let (left, y, w) = (b.left(), b.top(), b.width());
         let duration = self.cut.duration();
-        let mut action = self
-            .editor
-            .keyboard(ui, self.position, self.has_audio, self.cut.silent);
+        let mut action = self.editor.keyboard(ui, self.position, self.has_audio);
         line(ui, left, b.right(), y);
         action = action.or(self.editor.toolbar(
             ui,
@@ -553,28 +557,27 @@ impl Viewer {
                 self.editor.activate(Track::Video);
             }
             let speaker = r(left, audio.top(), 38., audio.height());
+            let selected = self.editor.selected_audio(&self.cut);
+            let muted = selected.unwrap_or_else(|| self.cut.silent_output());
+            let tip = match (selected.is_some(), muted) {
+                (true, true) => "Unmute selected segment (M)",
+                (true, false) => "Mute selected segment (M)",
+                (false, true) => "Unmute entire audio track",
+                (false, false) => "Mute entire audio track",
+            };
             let hit = ui
                 .interact(speaker, ui.id().with("track-mute"), Sense::click())
                 .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text(if self.cut.silent {
-                    "Unmute audio track"
-                } else {
-                    "Mute entire audio track"
-                });
+                .on_hover_text(tip);
             hit.widget_info(|| {
-                egui::WidgetInfo::selected(
-                    egui::WidgetType::Button,
-                    true,
-                    self.cut.silent,
-                    "Mute audio track",
-                )
+                egui::WidgetInfo::selected(egui::WidgetType::Button, true, muted, tip)
             });
             ui.painter().rect_filled(
                 speaker,
                 6,
                 if hit.hovered() {
                     HOVER
-                } else if self.cut.silent {
+                } else if muted {
                     WARM
                 } else if self.editor.track == Track::Audio {
                     paint::SEA
@@ -584,18 +587,14 @@ impl Viewer {
             );
             icon(
                 ui,
-                if self.cut.silent {
-                    Glyph::Muted
-                } else {
-                    Glyph::Volume
-                },
+                if muted { Glyph::Muted } else { Glyph::Volume },
                 speaker.center(),
                 19.,
-                if self.cut.silent { ACCENT } else { paint::TEAL },
+                if muted { ACCENT } else { paint::TEAL },
             );
             focus(ui, speaker, hit.has_focus());
             if hit.clicked() {
-                action = Some(Action::Audio);
+                action = Some(self.editor.mute_action());
             }
         }
         let zoom = &mut self.editor.zoom;
@@ -609,7 +608,10 @@ impl Viewer {
             duration,
         );
         let view = zoom.window(duration);
-        zoom.update_samples(ui.ctx(), &view, &self.player, duration);
+        let output = self.cut.output_time(view.start)..self.cut.output_time(view.end);
+        if !output.is_empty() {
+            zoom.update_samples(ui.ctx(), &output, &self.player, self.cut.output_duration());
+        }
         let time_at = |px| view.start + at(strip, px, view.end - view.start);
         let grab = ui
             .interact(
@@ -689,11 +691,12 @@ impl Viewer {
                 }
                 if hit.secondary_clicked() || pointer {
                     self.editor.tool = Tool::Pointer;
-                    self.editor.selected = if track == Track::Video && self.cut.spans.len() == 1 {
-                        None
-                    } else {
-                        self.editor.piece(&self.cut, time).map(|p| p.0)
-                    };
+                    self.editor.selected = self.editor.piece(&self.cut, time).and_then(|(i, _)| {
+                        self.cut
+                            .ranges(track, i)
+                            .filter(|(_, s)| s.contains(&time))
+                            .map(|_| i)
+                    });
                     self.seek(time);
                 } else {
                     action = Some(Action::Split(time));
@@ -705,7 +708,16 @@ impl Viewer {
                 }
             });
         }
+        if let Some(trim) = self.trim_controls(ui, strip, audio, &view) {
+            action = Some(trim);
+        } else if self.editor.trim.is_some() {
+            action = None;
+        }
         paint::timeline(ui, strip, audio, self, &view, hover);
+        if let Some(button) = self.segment_buttons(ui, audio, &view) {
+            action = Some(button);
+        }
+        self.paint_handles(ui, strip, audio, &view);
         let lift = if self.editor.zoom.factor > 1. { 9. } else { 0. };
         self.editor.hint(
             ui,
@@ -772,5 +784,34 @@ mod tests {
         editor.apply(Action::Delete, &mut cut, 0).unwrap();
         assert!(editor.apply(Action::Redo, &mut cut, 0).is_none());
         assert_eq!(cut.spans[0], 2 * SECOND + media::MARGIN..10 * SECOND);
+    }
+
+    #[test]
+    fn speaker_restores_only_its_segment_when_the_whole_track_was_muted() {
+        let mut editor = Editor::default();
+        let mut cut = Cut::all(6 * SECOND);
+        editor.apply(Action::Separate, &mut cut, 0).unwrap();
+        cut.split_audio(2 * SECOND).unwrap();
+        cut.split_audio(4 * SECOND).unwrap();
+        editor.apply(editor.mute_action(), &mut cut, 0).unwrap();
+        assert!(cut.silent);
+        editor.apply(Action::Toggle(0), &mut cut, 0).unwrap();
+        assert!(!cut.silent);
+        assert_eq!(editor.selected, Some(0));
+        assert_eq!(
+            cut.audio
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|a| a.muted)
+                .collect::<Vec<_>>(),
+            [false, true, true]
+        );
+        editor.apply(editor.mute_action(), &mut cut, 0).unwrap();
+        assert!(cut.silent_output());
+        editor.apply(Action::Undo, &mut cut, 0).unwrap();
+        assert!(!cut.silent_output());
+        editor.apply(Action::Undo, &mut cut, 0).unwrap();
+        assert!(cut.silent && !cut.has_mutes());
     }
 }

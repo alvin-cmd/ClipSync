@@ -100,9 +100,15 @@ impl Viewer {
         self.player.send(Command::Play(false));
     }
 
+    // The preview speaker can silence playback independently, but it
+    // must never override a mute in the edit.
+    pub(super) fn preview_muted(&self) -> bool {
+        self.muted || self.cut.silent_output()
+    }
+
     #[cfg(test)]
     pub(super) fn draft_duration(&self) -> i64 {
-        self.cut.duration()
+        self.cut.output_duration()
     }
 
     #[cfg(test)]
@@ -125,7 +131,8 @@ impl Viewer {
         // while it prepares thumbnails. Keep the exact edit cursor until Play.
         self.hold_position = true;
         self.playing = false;
-        self.player.send(Command::Seek(self.position));
+        self.player
+            .send(Command::Seek(self.cut.output_time(self.position)));
     }
 
     fn restart(&mut self, ctx: &Context, resume: i64) {
@@ -145,12 +152,7 @@ impl Viewer {
         // new decoder or another round of filmstrip generation.
         let mut visible = self.cut.joined();
         visible.silent = false;
-        self.player = Player::new(
-            ctx,
-            self.clip.clone(),
-            Some(visible),
-            self.muted || self.cut.silent,
-        );
+        self.player = Player::new(ctx, self.clip.clone(), Some(visible), self.preview_muted());
         if self.editing && self.thumbs.is_empty() {
             self.player.send(Command::Filmstrip);
         }
@@ -196,13 +198,16 @@ impl Viewer {
         {
             self.seek(time);
         } else if self.seek_on_open.is_none() && !self.editor.dragging && !self.hold_position {
-            self.position = s.position;
+            self.position = self.cut.timeline_time(s.position);
         }
     }
 
     fn edited(&self) -> bool {
         self.duration > 0
-            && (self.cut.duration() < self.duration || self.cut.silent || self.cut.has_mutes())
+            && (self.cut.duration() < self.duration
+                || self.cut.has_trims()
+                || self.cut.silent
+                || self.cut.has_mutes())
     }
 
     fn canvas(&mut self, ui: &mut Ui, area: Rect) {
@@ -248,8 +253,8 @@ impl Viewer {
         let y = area.top();
         let x = area.left();
         let right = area.right();
-        let time = self.position;
-        let length = self.cut.duration();
+        let time = self.cut.output_time(self.position);
+        let length = self.cut.output_duration();
         if !ui.is_enabled() {
             return;
         }
@@ -312,12 +317,13 @@ impl Viewer {
                 || !open && ui.input(|i| i.key_pressed(key))
             {
                 self.pause();
-                self.seek(time + if key == Key::ArrowLeft { -MIN } else { MIN });
+                self.seek(
+                    self.cut
+                        .timeline_time(time + if key == Key::ArrowLeft { -MIN } else { MIN }),
+                );
             }
         }
-        if self.cut.silent_output() {
-            icon(ui, Glyph::Muted, pos2(right - 18., cy), 17., ACCENT);
-        } else if mini(
+        if mini(
             ui,
             r(right - 36., cy - 18., 36., 36.),
             if self.muted {
@@ -332,7 +338,7 @@ impl Viewer {
             },
         ) {
             self.muted = !self.muted;
-            self.player.send(Command::Mute(self.muted));
+            self.player.send(Command::Mute(self.preview_muted()));
         }
         if self.editing {
             return;
@@ -492,7 +498,7 @@ impl ClipSync {
             let hint = if v.cut.spans.len() > 1 {
                 "Splitting keeps both pieces. Select one and press Delete to remove it."
             } else {
-                "Delete a video segment or mute audio to save a copy."
+                "Trim a segment, delete footage or mute audio to save a copy."
             };
             if style::action_hint(
                 &mut page,

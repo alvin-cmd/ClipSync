@@ -20,7 +20,7 @@ try {
         if ($fps -eq 60) {
             cargo test --release --locked --bin clipsync native_review_cut_and_approve -- --ignored
         }
-        $files = @('sample - edit.mp4','sample - edit 2.mp4')
+        $files = @('sample - edit.mp4','sample - edit 2.mp4','sample - edit 3.mp4')
         if ($fps -eq 60) { $files += 'from-timeline.mp4' }
         foreach ($name in $files) {
             $file = Join-Path $folder $name
@@ -57,9 +57,10 @@ try {
         ffmpeg -v error -i $env:CLIPSYNC_TEST_VIDEO -f lavfi -i $testSignal -map 0:v -map 1:a `
             -c:v copy -c:a aac -ac 2 $env:CLIPSYNC_TEST_AUDIO
         cargo test --release --locked --bin clipsync native_audio_track -- --ignored --nocapture
-        $partial = @('voice - edit.mp4')
+        $partial = @('voice - edit.mp4','voice - edit 3.mp4')
         if ($fps -eq 60) {
             cargo test --release --locked --bin clipsync native_audio_timeline -- --ignored --nocapture
+            cargo test --release --locked --bin clipsync native_trim_handles -- --ignored --nocapture
             $partial += 'from-audio-ui.mp4'
         }
         $silent = Join-Path $folder 'voice - edit 2.mp4'

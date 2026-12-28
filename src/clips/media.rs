@@ -18,6 +18,8 @@ use windows::{
 
 mod audio;
 pub use audio::{AudioPart, Waveform, waveform};
+mod trim;
+pub use trim::{Edge, Track};
 mod player;
 pub use player::{Command, Player, THUMBS, poster};
 #[cfg(test)]
@@ -35,14 +37,15 @@ pub struct Cut {
     pub spans: Vec<Span>,
     pub silent: bool,
     pub audio: Option<Vec<AudioPart>>,
+    // Keep every segment's original bounds. Only trimmed ones need an entry.
+    trims: std::collections::BTreeMap<(Track, i64), Span>,
 }
 
 impl Cut {
     pub fn all(duration: i64) -> Self {
         Self {
             spans: std::iter::once(0..duration).collect(),
-            silent: false,
-            audio: None,
+            ..Default::default()
         }
     }
 
@@ -74,18 +77,15 @@ impl Cut {
         }
         let index = self.piece_at(time);
         let offset = time - self.start(index);
-        let part = self.spans.get_mut(index)?;
-        if offset < MIN || part.end - part.start - offset < MIN {
-            return None;
-        }
-        let edge = part.start + offset;
+        let edge = self.split_trim(Track::Video, index, offset)?;
+        let part = &mut self.spans[index];
         let right = edge..part.end;
         part.end = edge;
         self.spans.insert(index + 1, right);
         Some(index + 1)
     }
 
-    /// Only deletion changes the footage. Expand into neighboring *source*
+    /// Expand a deletion into neighboring *source*
     /// frames once, even if a prior deletion already removed those frames.
     pub fn delete(&self, index: usize) -> Option<Self> {
         let removed = self.spans.get(index)?;
@@ -106,31 +106,38 @@ impl Cut {
                 (!kept.is_empty()).then_some(kept)
             })
             .collect();
-        let cut = Self {
+        let mut cut = Self {
             spans,
             silent: self.silent,
             audio: self.remaining_audio(start..end),
+            ..Default::default()
         };
-        (cut.duration() >= MIN).then_some(cut)
+        cut.inherit_trims(self);
+        (cut.output_duration() >= MIN).then_some(cut)
     }
 
     /// Ignore untouched split markers for playback and export. Extra decoder
     /// boundaries can introduce glitches even when the intervals touch.
     pub fn joined(&self) -> Self {
         let mut spans: Vec<Span> = Vec::new();
-        for part in &self.spans {
+        for source in &self.spans {
+            let part = self.rendered(Track::Video, source);
+            if part.is_empty() {
+                continue;
+            }
             if let Some(last) = spans.last_mut()
                 && last.end == part.start
             {
                 last.end = part.end;
             } else {
-                spans.push(part.clone());
+                spans.push(part);
             }
         }
         Self {
+            audio: self.joined_audio(&spans),
             spans,
             silent: self.silent,
-            audio: self.joined_audio(),
+            ..Default::default()
         }
     }
 }

@@ -78,7 +78,7 @@ pub(super) fn menu(ui: &mut Ui, title: &str, key: &str, glyph: Glyph, enabled: b
 pub(super) const TEAL: Color32 = Color32::from_rgb(89, 220, 196);
 pub(super) const SEA: Color32 = Color32::from_rgb(23, 59, 57);
 
-fn px_at(row: Rect, t: i64, view: &Span) -> f32 {
+pub(super) fn px_at(row: Rect, t: i64, view: &Span) -> f32 {
     x(row, t - view.start, view.end - view.start)
 }
 
@@ -128,6 +128,8 @@ fn video(ui: &Ui, row: Rect, v: &Viewer, view: &Span) {
     let p = ui.painter();
     let count = THUMBS;
     let width = row.width() / count as f32;
+    let output = v.cut.output_time(view.start)..v.cut.output_time(view.end);
+    let length = v.cut.output_duration().max(1);
     p.rect_filled(row, 5, SURFACE);
     for i in 0..count {
         let tile = r(
@@ -137,12 +139,17 @@ fn video(ui: &Ui, row: Rect, v: &Viewer, view: &Span) {
             row.height(),
         );
         let time = view.start + (2 * i as i64 + 1) * (view.end - view.start) / (2 * count as i64);
-        let coarse = (time as f64 / v.cut.duration() as f64 * count as f64) as usize;
+        let time = v.cut.output_time(time);
+        let sample = |start: i64, end: i64| {
+            (((time - start) as f64 / (end - start).max(1) as f64 * count as f64) as usize)
+                .min(count - 1)
+        };
+        let coarse = sample(0, length);
         let detail = v
             .detail_range
             .as_ref()
-            .filter(|range| *range == view)
-            .and_then(|_| v.detail.get(i));
+            .filter(|range| *range == &output)
+            .and_then(|_| v.detail.get(sample(output.start, output.end)));
         if let Some(texture) = detail.or_else(|| v.thumbs.get(coarse)) {
             let ratio = tile.aspect_ratio() / texture.aspect_ratio();
             let uv = vec2(ratio.min(1.), (1. / ratio).min(1.));
@@ -202,11 +209,6 @@ fn sound(
             );
         }
     }
-    if muted && area.width() >= 35. {
-        let center = pos2(area.left() + 18., cy);
-        p.circle_filled(center, 12., Color32::from_black_alpha(185));
-        icon(ui, Glyph::Muted, center, 15., FG);
-    }
 }
 
 fn segments(
@@ -226,14 +228,39 @@ fn segments(
     };
     let selected = v.editor.track == track && v.editor.selected.is_some();
     let p = ui.painter();
-    let mut start = 0;
+    let mut offset = 0;
+    if audio {
+        p.rect_filled(row, 5, PANEL);
+    }
     for i in 0..count {
         let source = if audio {
             &sounds[i].source
         } else {
             &v.cut.spans[i]
         };
-        let end = start + source.end - source.start;
+        let slot = offset..offset + source.end - source.start;
+        let kept = v.cut.kept(track, source);
+        let visible = v.editor.preview_range(
+            track,
+            i,
+            &slot,
+            offset + (kept.start - source.start)..offset + (kept.end - source.start),
+        );
+        let start = visible.start;
+        let end = visible.end;
+        offset = slot.end;
+        if !audio {
+            for gap in [slot.start..start, end..slot.end] {
+                if !gap.is_empty() && gap.end > view.start && gap.start < view.end {
+                    let l = px_at(row, gap.start, view);
+                    let width = px_at(row, gap.end, view) - l;
+                    p.rect_filled(r(l, row.top(), width, row.height()), 0, PANEL);
+                }
+            }
+        }
+        if visible.is_empty() {
+            continue;
+        }
         if end > view.start && start < view.end {
             let left = px_at(row, start, view);
             let right = px_at(row, end, view);
@@ -257,8 +284,8 @@ fn segments(
                 );
             }
             if audio {
-                let from = source.start + (view.start - start).max(0);
-                let to = source.end - (end - view.end).max(0);
+                let from = source.start + start.max(view.start) - slot.start;
+                let to = source.start + end.min(view.end) - slot.start;
                 sound(
                     ui,
                     area,
@@ -288,7 +315,22 @@ fn segments(
                 egui::StrokeKind::Inside,
             );
         }
-        start = end;
+    }
+    if audio {
+        // Audio in video gaps never plays or gets sent to the export.
+        let mut start = 0;
+        for s in v
+            .cut
+            .video_ranges(false)
+            .chain(std::iter::once(view.end..view.end))
+        {
+            let l = px_at(row, start, view);
+            let right = px_at(row, s.start, view);
+            if right > l {
+                p.rect_filled(r(l, row.top(), right - l, row.height()), 0, PANEL);
+            }
+            start = s.end;
+        }
     }
     if audio && v.peaks.wave.is_none() && !v.peaks.failed {
         center(

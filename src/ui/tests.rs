@@ -61,6 +61,20 @@ impl Preview {
         self.frame(vec![]);
     }
 
+    fn drag_edge(&mut self, from: f32, to: f32, y: f32) {
+        let button = |x, pressed| Input::PointerButton {
+            pos: pos2(x, y),
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        self.frame(vec![Input::PointerMoved(pos2(from, y)), button(from, true)]);
+        self.frame(vec![Input::PointerMoved(pos2((from + to) / 2., y))]);
+        self.frame(vec![Input::PointerMoved(pos2(to, y))]);
+        self.frame(vec![button(to, false)]);
+        self.frame(vec![]);
+    }
+
     fn press(&mut self, key: Key) {
         for pressed in [true, false] {
             self.frame(vec![Input::Key {
@@ -836,7 +850,7 @@ fn native_review_cut_and_approve() -> Result<()> {
         "duration after Del: {trimmed}"
     );
     host.wait_for(ready);
-    host.click(302., 481.); // Undo
+    host.click(262., 481.); // Undo
     host.wait_for(ready);
     assert_eq!(length(&host.app), 4 * second);
     // Right-click has to target the piece under the mouse, regardless of the previous selection.
@@ -889,8 +903,18 @@ fn native_audio_timeline() -> Result<()> {
     view.wait_for(|app| app.viewer.as_ref().unwrap().draft().2);
     view.click(124., 559.);
     assert!(draft(&view).silent);
+    let preview_muted = |v: &Preview| v.app.viewer.as_ref().unwrap().preview_muted();
+    for _ in 0..2 {
+        view.click(973., 372.);
+        assert!(preview_muted(&view));
+    }
     view.click(124., 559.);
     assert!(!draft(&view).silent);
+    assert!(!preview_muted(&view));
+    view.click(973., 372.);
+    assert!(preview_muted(&view) && !draft(&view).silent);
+    view.click(973., 372.);
+    assert!(!preview_muted(&view));
     let zoom = |v: &mut Preview, y: f32| {
         v.frame(vec![
             Input::PointerMoved(pos2(570., 558.)),
@@ -905,17 +929,17 @@ fn native_audio_timeline() -> Result<()> {
     assert!(view.app.viewer.as_ref().unwrap().draft().1 > 1.5);
     zoom(&mut view, -2.);
     assert_eq!(view.app.viewer.as_ref().unwrap().draft().1, 1.);
-    // The toolbar button and S split at the playhead. The scissors use the click location.
+    // S cuts at the playhead. The scissors use the click location.
     view.click(362., 456.);
-    view.click(205., 420.);
+    view.press(Key::S);
     let first = draft(&view);
     assert_eq!(first.audio.as_ref().unwrap().len(), 2);
     assert!((first.audio.unwrap()[0].source.end - SECOND).abs() < SECOND / 10);
-    view.click(302., 420.);
+    view.click(262., 420.);
     view.click(362., 560.);
-    view.press(Key::S);
+    view.context_action(pos2(362., 560.), "Split");
     assert_eq!(draft(&view).audio.unwrap().len(), 2);
-    view.click(302., 420.);
+    view.click(262., 420.);
     view.click(164., 420.);
     view.click(362., 561.);
     view.click(778., 561.);
@@ -924,6 +948,31 @@ fn native_audio_timeline() -> Result<()> {
     view.context_action(pos2(565., 562.), "Mute");
     assert!(draft(&view).audio.unwrap()[1].muted);
     view.wait_for(ready);
+    let mutes = |v: &Preview| {
+        draft(v)
+            .audio
+            .unwrap()
+            .iter()
+            .map(|p| p.muted)
+            .collect::<Vec<_>>()
+    };
+    // The small buttons target the actual piece under the cursor. The
+    // speaker in the gutter follows the current selection.
+    view.click(388., 559.);
+    assert_eq!(mutes(&view), [false, false, false]);
+    view.wait_for(ready);
+    view.click(388., 559.);
+    assert_eq!(mutes(&view), [false, true, false]);
+    view.wait_for(ready);
+    view.click(257., 559.);
+    view.click(124., 559.);
+    assert_eq!(mutes(&view), [true, true, false]);
+    assert!(!draft(&view).silent);
+    view.wait_for(ready);
+    view.click(179., 559.);
+    assert_eq!(mutes(&view), [false, true, false]);
+    view.wait_for(ready);
+    view.click(565., 559.);
     view.press(Key::M);
     assert!(!draft(&view).has_mutes());
     view.wait_for(ready);
@@ -942,5 +991,70 @@ fn native_audio_timeline() -> Result<()> {
             std::path::PathBuf::from(dir).join("from-audio-ui.mp4"),
         )?;
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Requires CLIPSYNC_TEST_AUDIO with Windows video codecs"]
+fn native_trim_handles() -> Result<()> {
+    use crate::clips::{
+        Clip,
+        media::{SECOND, Track},
+    };
+    let mut profile = Settings::default();
+    profile.select(Recorder::Medal);
+    let mut view = Preview::with(profile);
+    let path = std::path::PathBuf::from(std::env::var("CLIPSYNC_TEST_AUDIO")?);
+    view.app
+        .open_viewer(&view.ctx, Clip::local(path.clone())?, true);
+    let ready = |a: &ClipSync| a.viewer.as_ref().is_some_and(|v| v.ready());
+    let draft = |v: &Preview| v.app.viewer.as_ref().unwrap().draft().0.clone();
+    view.wait_for(ready);
+    view.frame(vec![]);
+    view.click(510., 561.);
+    view.drag_edge(119., 260., 560.);
+    let shorter = draft(&view);
+    assert!(
+        (shorter.output_duration() - 320 * SECOND / 100).abs() < SECOND / 25,
+        "{shorter:?}"
+    );
+    view.wait_for(ready);
+    view.drag_edge(980., 820., 560.);
+    view.wait_for(ready);
+    assert!(draft(&view).output_duration() < 3 * SECOND);
+    view.click(262., 481.);
+    view.wait_for(ready);
+    assert_eq!(draft(&view), shorter);
+    view.drag_edge(260., 60., 560.);
+    view.wait_for(ready);
+    assert!(!draft(&view).has_trims());
+    view.drag_edge(980., 1019., 560.);
+    assert_eq!(draft(&view).output_duration(), 4 * SECOND);
+    view.context_action(pos2(510., 561.), "Separate audio");
+    view.wait_for(|app| app.viewer.as_ref().unwrap().draft().2);
+    view.click(164., 420.);
+    view.click(362., 559.);
+    view.click(778., 559.);
+    view.frame(vec![]);
+    view.drag_edge(368., 464., 559.);
+    view.wait_for(ready);
+    let left = draft(&view);
+    let (_, range) = left.ranges(Track::Audio, 1).unwrap();
+    assert!(
+        range.start > 14 * SECOND / 10 && range.start < 15 * SECOND / 10,
+        "{left:?}"
+    );
+    assert_eq!(left.output_duration(), 4 * SECOND);
+    view.drag_edge(772., 675., 559.);
+    view.wait_for(ready);
+    let both = draft(&view);
+    assert!(both.ranges(Track::Audio, 1).unwrap().1.end < 26 * SECOND / 10);
+    assert_eq!(both.joined().audio.unwrap().len(), 5);
+    view.drag_edge(464., 209., 559.);
+    view.wait_for(ready);
+    view.drag_edge(675., 974., 559.);
+    view.wait_for(ready);
+    assert!(!draft(&view).has_trims());
+    assert_eq!(draft(&view).audio.unwrap().len(), 3);
     Ok(())
 }

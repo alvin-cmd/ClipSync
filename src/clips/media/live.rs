@@ -40,6 +40,15 @@ fn native_audio_track() -> Result<()> {
     }
     cut.silent = true;
     export(&source, &cut, &dir)?;
+    let mut trimmed = Cut::all(4 * SECOND);
+    trimmed.separate();
+    trimmed.split_audio(2 * SECOND).unwrap();
+    trimmed.trim(Track::Audio, 0, Edge::Right, SECOND).unwrap();
+    trimmed
+        .trim(Track::Audio, 1, Edge::Left, 3 * SECOND)
+        .unwrap();
+    let edited = export(&source, &trimmed.joined(), &dir)?;
+    println!("Audio edge trim {}", edited.path.display());
     Ok(())
 }
 #[test]
@@ -106,5 +115,13 @@ fn native_media() -> Result<()> {
         ensure!(out.identity != source.identity);
         println!("Saved {}", out.path.display());
     }
+    let mut trimmed = Cut::all(4 * SECOND);
+    trimmed.split(2 * SECOND).unwrap();
+    trimmed.trim(Track::Video, 0, Edge::Right, SECOND).unwrap();
+    trimmed
+        .trim(Track::Video, 1, Edge::Left, 3 * SECOND)
+        .unwrap();
+    let edited = export(&source, &trimmed.joined(), &dir)?;
+    println!("Video edge trim {}", edited.path.display());
     Ok(())
 }

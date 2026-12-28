@@ -171,7 +171,8 @@ The default suite uses local peers and a simulated OBS server. It disables recor
 On an interactive Windows PC with FFmpeg and ffprobe on PATH, run `./tests/clip-editor.Tests.ps1`. The app uses Windows codecs. FFmpeg generates synthetic replays and independently decodes the exported files at 30 and 60 fps.
 
 - **Video** tests remove a red scene and its tone, keep the scenes on either side and check the file sent after approval in a local lobby.
-- **Audio** tests separate the track, zoom, split at the playhead and at the cursor, undo and mute a section. They check that the muted interval is silent, surrounding audio is audible and the video stays intact. A full-track mute must leave no audio stream.
+- **Audio** tests separate the track, zoom, split at the playhead and at the cursor, and check the individual speaker buttons. They check that the muted interval is silent, surrounding audio is audible and the video stays intact. A full-track mute must leave no audio stream.
+- **Trimming** tests drag both handles, undo the drag, restore trimmed material and check that extending stops at the original bounds. The exported video and audio are checked independently.
 
 To preview the desktop banner and test Windows capture exclusion, run `cargo test --release --locked --bin clipsync native_banner -- --ignored`.
 

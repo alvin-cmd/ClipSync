@@ -65,11 +65,14 @@ Drag the timeline to scrub, press **Space** to play or pause and use the left or
 
 ### Cut a clip
 
-1. **Split at the playhead.** Click the track you want to edit. Drag the ruler to place the orange line, then press **S** or click **Split at playhead**.
+1. **Split at the playhead.** Click the track you want to edit. Drag the ruler to place the orange line, then press **S**.
 2. **Split where you click.** Choose the **scissors** or press **C**. Click once at the start of a section and again at the end. ClipSync switches back to the pointer and selects the middle segment. Press **V** to switch back after just one cut.
-3. **Delete footage.** Select a video segment and press **Delete**, click the trash icon or [right-click and choose Delete](screens/editor-menu.png). The gap closes on both tracks. **Ctrl+Z** undoes a change and **Ctrl+Y** redoes it.
+3. **Trim either edge.** Select a segment with the pointer and drag its left or right handle. Drag back out to recover trimmed material up to the original clip or split boundary. **Esc** cancels a drag. Each drag counts as one undo step.
+4. **Delete footage.** Select a video segment and press **Delete**, click the trash icon or [right-click and choose Delete](screens/editor-menu.png). The gap closes on both tracks. **Ctrl+Z** undoes a change and **Ctrl+Y** redoes it.
 
-Splits keep all your footage. Deleting a video segment trims up to 0.15 seconds extra at each new edge to help keep adjacent frames private.
+The ruler leaves space for trimmed footage so you can extend the segment again. Playback and the saved copy skip those gaps. Trimming audio alone leaves silence and keeps the video in sync.
+
+Splits keep all your footage. Trimming or deleting video skips an extra 0.15 seconds at each new edge in playback and export to help keep adjacent frames private.
 
 ### Mute part of a replay
 
@@ -80,7 +83,7 @@ Splits keep all your footage. Deleting a video segment trims up to 0.15 seconds 
 
 1. Right-click the filmstrip and choose **Separate audio**. The waveform shows the first embedded audio stream. Game and microphone sounds recorded together stay together.
 2. [Zoom in](screens/audio-zoom.png) and use the scissors on the waveform to cut around the sound. Select the piece and press **M** or right-click and choose **Mute**. Muted pieces turn gray. Press **M** again to restore sound.
-3. Click the **speaker to the left of the waveform** to mute the entire track. The speaker next to the playback controls only affects what you hear in the player.
+3. Each speaker inside the waveform toggles its own segment. The **speaker to the left** and **M** toggle the selected audio segment, or the whole track when no audio segment is selected. Right-click an audio segment and choose **Mute track** to silence everything. The speaker beside playback only affects the preview.
 
 Muting keeps the picture and timing intact. ClipSync adds up to 60 milliseconds of silence on either side of a muted section to account for audio encoding.
 

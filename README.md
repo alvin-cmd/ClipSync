@@ -43,9 +43,10 @@ Mute a private conversation while the winning play keeps rolling. Open **Review 
   <sub>The gray section is silent. The teal sections keep their sound.</sub>
 </p>
 
-- **Cut at the orange line.** Select a track and press <kbd>S</kbd> or click **Split at playhead**.
+- **Cut at the orange line.** Select a track and press <kbd>S</kbd>.
 - **Cut where you click.** Click the scissors or press <kbd>C</kbd>, then click both ends of a section. Press <kbd>M</kbd> to mute the selected audio or <kbd>Delete</kbd> to remove selected footage.
-- **Zoom in for finer cuts** with <kbd>Ctrl</kbd> + scroll. Click the speaker beside the waveform to mute the entire track.
+- **Trim either end.** Select a segment and drag its edge handles. Hold <kbd>Ctrl</kbd> and scroll to zoom in.
+- **Mute one piece** with the speaker on its waveform. Right-click and choose **Mute track** to silence everything.
 
 **Save copy** keeps the original and opens the edited MP4 for review. Check it before you send it. [Editing guide →](docs/README.md#cut-a-clip)
 

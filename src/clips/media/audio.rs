@@ -29,6 +29,7 @@ impl Cut {
         self.audio
             .as_ref()
             .is_some_and(|track| track.iter().any(|part| part.muted))
+            || self.trims.keys().any(|(track, _)| *track == Track::Audio)
     }
 
     pub fn silent_output(&self) -> bool {
@@ -54,12 +55,12 @@ impl Cut {
 
     pub fn split_audio(&mut self, time: i64) -> Option<usize> {
         let (index, range) = self.audio_at(time)?;
-        let track = self.audio.as_mut()?;
-        if track.len() >= 128 || time - range.start < MIN || range.end - time < MIN {
+        if self.audio.as_ref()?.len() >= 128 {
             return None;
         }
+        let edge = self.split_trim(Track::Audio, index, time - range.start)?;
+        let track = self.audio.as_mut()?;
         let part = &mut track[index];
-        let edge = part.source.start + time - range.start;
         let right = AudioPart {
             source: edge..part.source.end,
             muted: part.muted,
@@ -90,22 +91,42 @@ impl Cut {
         Some(remaining)
     }
 
-    pub(super) fn joined_audio(&self) -> Option<Vec<AudioPart>> {
+    pub(super) fn joined_audio(&self, spans: &[Span]) -> Option<Vec<AudioPart>> {
         if !self.has_mutes() {
             return None;
         }
         let mut track: Vec<AudioPart> = Vec::new();
-        for p in self.audio.as_ref()? {
+        let mut append = |source: Span, muted: bool| {
+            if source.is_empty() {
+                return;
+            }
             if let Some(last) = track.last_mut()
-                && last.source.end == p.source.start
-                && last.muted == p.muted
+                && last.source.end == source.start
+                && last.muted == muted
             {
-                last.source.end = p.source.end;
+                last.source.end = source.end;
             } else {
-                track.push(p.clone());
+                track.push(AudioPart { source, muted });
+            }
+        };
+        // Audio-only trims leave silence at the original time. Intersect
+        // with kept video first so both tracks close video gaps identically.
+        for movie in spans {
+            for p in self.audio.as_ref()? {
+                let a = movie.start.max(p.source.start);
+                let b = movie.end.min(p.source.end);
+                if a >= b {
+                    continue;
+                }
+                let keep = self.kept(Track::Audio, &p.source);
+                let left = keep.start.clamp(a, b);
+                let right = keep.end.clamp(a, b);
+                append(a..left, true);
+                append(left..right, p.muted);
+                append(right..b, true);
             }
         }
-        Some(track)
+        track.iter().any(|p| p.muted).then_some(track)
     }
 
     // The movie's own audio is already off. Schedule only the audible
