@@ -132,6 +132,43 @@ fn maximum_size_forwarding_preserves_every_block() -> Result<()> {
 }
 
 #[test]
+fn approved_transfer_only_contains_the_rendered_copy() -> Result<()> {
+    let rooms = peers(2)?;
+    let members = rooms[0].members();
+    let dir = tempfile::tempdir()?;
+    let inbox = tempfile::tempdir()?;
+    let host = Worker::new(&rooms[0], Some(dir.path().into()), &members);
+    let guest = Worker::new(&rooms[1], Some(inbox.path().into()), &members);
+    let sender = &host.clips;
+    let path = dir.path().join("original.mp4");
+    let mut original = sample();
+    original.extend_from_slice(b"private material");
+    fs::write(&path, &original)?;
+    sender.add(path.clone())?;
+    let id = sender.view().next.unwrap().2;
+    let source = sender.preview(id)?;
+    let edited = dir.path().join("edited.mp4");
+    fs::write(&edited, sample())?;
+    let copy = Clip::local(edited)?;
+    sender.roster(&members);
+    sender.use_edit(&source, &copy);
+    assert!(sender.send(&members, id).is_err());
+    assert_eq!(sender.review_id(&source), None);
+    assert!(!sender.view().sending);
+    assert_eq!(guest.clips.view().received, 0);
+    sender.send(&members, sender.review_id(&copy).unwrap())?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while sender.view().sending && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    assert_eq!(guest.clips.view().received, 1);
+    let received = fs::read_dir(inbox.path())?.next().unwrap()?.path();
+    assert_eq!(fs::read(received)?, sample());
+    assert_eq!(fs::read(path)?, original);
+    Ok(())
+}
+
+#[test]
 fn approval_precedes_upload_and_guest_clip_reaches_the_other_two_pcs() -> Result<()> {
     let rooms = peers(3)?;
     let members = rooms[0].members();

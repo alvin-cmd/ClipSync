@@ -3,7 +3,7 @@ use super::*;
 const POLICY: &str = include_str!("../../PRIVACY.md");
 const GUIDELINES: &str = include_str!("../../CODE_OF_CONDUCT.md");
 
-fn modal(id: &str) -> egui::Modal {
+pub(super) fn modal(id: &str) -> egui::Modal {
     let id = Id::new(id);
     egui::Modal::new(id)
         .area(egui::Modal::default_area(id).fade_in(false))
@@ -29,6 +29,9 @@ fn body(ui: &mut Ui, title: &str, text: &str) {
 
 impl ClipSync {
     fn open_policy(&mut self) {
+        if let Some(viewer) = &self.viewer {
+            viewer.pause();
+        }
         self.policy_conduct = false;
         self.policy_error = false;
         self.policy_paused = self.session.as_ref().is_some_and(Session::armed);

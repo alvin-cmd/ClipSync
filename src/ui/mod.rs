@@ -2,6 +2,7 @@ mod art;
 mod background;
 mod code;
 mod fonts;
+mod library;
 mod picker;
 mod preferences;
 mod privacy;
@@ -12,6 +13,7 @@ mod status;
 mod style;
 #[cfg(test)]
 mod tests;
+mod viewer;
 
 use crate::lobby::presence::{Activity, Report};
 use crate::lobby::{Action, Event, Welcome};
@@ -40,6 +42,8 @@ enum Page {
     Connecting,
     Room,
     Clips,
+    Library,
+    Viewer,
 }
 
 pub struct ClipSync {
@@ -62,6 +66,9 @@ pub struct ClipSync {
     session: Option<Session>,
     room: Option<Welcome>,
     sharing: sharing::Panel,
+    library: library::Browser,
+    viewer: Option<viewer::Viewer>,
+    alerts_open: bool,
     locked: bool,
     message: Option<(String, bool)>,
     countdown: Option<Instant>,
@@ -128,6 +135,9 @@ impl ClipSync {
             session: None,
             room: None,
             sharing: Default::default(),
+            library: Default::default(),
+            viewer: None,
+            alerts_open: false,
             locked: false,
             message: None,
             countdown: None,
@@ -249,6 +259,9 @@ impl ClipSync {
                 } else if index == 3. {
                     ui.ctx().send_viewport_cmd(Cmd::Minimized(true));
                 } else if let Some(tray) = &self.tray {
+                    if let Some(viewer) = &self.viewer {
+                        viewer.pause();
+                    }
                     tray.hide();
                 } else {
                     ui.ctx().send_viewport_cmd(Cmd::Close);
@@ -259,6 +272,17 @@ impl ClipSync {
     }
 
     fn go(&mut self, page: Page) {
+        if self.page == Page::Viewer
+            && let Some(viewer) = &self.viewer
+        {
+            viewer.pause();
+            if page != Page::Preferences {
+                self.viewer = None;
+            }
+        }
+        if page == Page::Library {
+            self.library.refresh = true;
+        }
         self.editing_obs = false;
         if self.session.is_none() && !matches!(page, Page::Clips | Page::Room) {
             self.replay = None;
@@ -301,10 +325,19 @@ impl ClipSync {
                         let guard = Arc::new(());
                         let token = Arc::downgrade(&guard);
                         let power = self.power;
+                        let banner = self.settings.banner;
                         let rx = background::background(ctx, move || {
-                            target
-                                .trigger_while(|| power.current() && token.strong_count() > 0)
-                                .map(|outcome| outcome.message)
+                            let active = || power.current() && token.strong_count() > 0;
+                            let result = target.trigger_while(active);
+                            if active() {
+                                use crate::banner::Notice;
+                                banner.notify(match &result {
+                                    Ok(outcome) if outcome.confirmed.is_some() => Notice::Saved,
+                                    Ok(_) => Notice::Requested,
+                                    Err(_) => Notice::Failed,
+                                });
+                            }
+                            result.map(|outcome| outcome.message)
                         });
                         self.testing = Some((guard, rx));
                     }
@@ -379,7 +412,17 @@ impl ClipSync {
         if let Some(tray) = &self.tray {
             tray.update("ClipSync");
         }
-        if let Some(editor) = &mut self.previous {
+        if matches!(self.page, Page::Viewer | Page::Library)
+            || self
+                .previous
+                .as_ref()
+                .is_some_and(|e| matches!(e.from, Page::Viewer | Page::Library))
+        {
+            self.library.start = Some(Page::Home);
+            if let Some(viewer) = &mut self.viewer {
+                viewer.from = Page::Library;
+            }
+        } else if let Some(editor) = &mut self.previous {
             editor.from = Page::Home;
         } else {
             self.go(Page::Home);
@@ -543,8 +586,10 @@ impl ClipSync {
                 // Custom controls also read raw keyboard events. Keep those
                 // events for the modal so shortcuts cannot activate the page
                 // underneath it.
-                let blocked =
-                    self.policy_open || self.consent.is_some() || self.preferences.discard;
+                let blocked = self.policy_open
+                    || self.consent.is_some()
+                    || self.preferences.discard
+                    || self.alerts_open;
                 let events = blocked.then(|| ctx.input_mut(|i| std::mem::take(&mut i.events)));
                 if blocked {
                     ui.disable();
@@ -552,6 +597,7 @@ impl ClipSync {
                 let area = ui.max_rect();
                 let top = r(0., 0., area.width(), window::BAR);
                 self.header(ui, top);
+                let rail = self.sidebar(ui, area);
                 let modal = self.preferences.discard;
                 self.preferences.capturing = false;
                 let mut viewport = ui.new_child(
@@ -559,7 +605,7 @@ impl ClipSync {
                         .id_salt("pages")
                         // Keep the entire scrollbar inside the native resize border.
                         .max_rect(Rect::from_min_max(
-                            top.left_bottom(),
+                            top.left_bottom() + vec2(rail, 0.),
                             area.max - vec2(8., 0.),
                         )),
                 );
@@ -568,13 +614,18 @@ impl ClipSync {
                     .id_salt(page)
                     .auto_shrink([false, false])
                     .show(&mut viewport, |ui| {
-                        let available = area.width();
+                        let available = area.width() - rail;
                         let pad = if available >= 920. {
                             48.
                         } else if available >= 740. {
                             32.
                         } else {
                             22.
+                        };
+                        let pad = if rail > 0. {
+                            (pad * 0.65_f32).max(12.)
+                        } else {
+                            pad
                         };
                         let w = (available - 2. * pad).min(1112.);
                         let min = match page {
@@ -593,12 +644,19 @@ impl ClipSync {
                             Page::Room => 556.,
                             Page::Clips if w < 720. => 734.,
                             Page::Clips => 564.,
+                            Page::Library => 460.,
+                            Page::Viewer => 510.,
                             Page::Connecting => 350.,
                         };
-                        let h = (area.height() - window::BAR).min(686.).max(min);
+                        let cap = if matches!(page, Page::Library | Page::Viewer) {
+                            968.
+                        } else {
+                            686.
+                        };
+                        let h = (area.height() - window::BAR).min(cap).max(min);
                         let y =
                             ui.min_rect().top() + ((area.height() - window::BAR - h) / 2.).max(0.);
-                        let b = rect(ui, r((area.width() - w) / 2., y, w, h));
+                        let b = rect(ui, r(rail + (available - w) / 2., y, w, h));
                         ui.set_min_height(h);
                         // Fade the new page in without moving controls under the cursor.
                         if let Some(start) = self.transition {
@@ -622,6 +680,8 @@ impl ClipSync {
                             Page::Connecting => self.connecting(ui, b),
                             Page::Room => self.room(ui, b),
                             Page::Clips => self.clip_panel(ui, b),
+                            Page::Library => self.library_page(ui, b),
+                            Page::Viewer => self.viewer_page(ui, b),
                         });
                         // Custom controls are laid out explicitly. Tab must also
                         // reveal controls below the fold on a short display.
@@ -642,7 +702,9 @@ impl ClipSync {
                 if modal && !self.policy_open {
                     self.discard_prompt(ctx);
                 }
-                if self.policy_open {
+                if self.alerts_open {
+                    self.alerts_dialog(ctx);
+                } else if self.policy_open {
                     self.policy_prompt(ctx);
                 } else if self.consent.is_some() {
                     self.consent_prompt(ctx);
@@ -650,6 +712,7 @@ impl ClipSync {
                 if let Some(session) = &self.session {
                     session.capture_shortcut(
                         self.policy_open
+                            || self.alerts_open
                             || self.consent.is_some()
                             || self.preferences.discard
                             || (self.previous.is_some()
@@ -666,12 +729,18 @@ impl ClipSync {
 impl eframe::App for ClipSync {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         if ctx.input(|i| i.viewport().minimized == Some(true)) {
+            if let Some(viewer) = &self.viewer {
+                viewer.pause();
+            }
             self.events();
             if let Some(session) = &self.session {
                 // A modal remains active when Windows minimizes the window.
                 // Do not re-enable the global shortcut until it is dismissed.
                 session.capture_shortcut(
-                    self.policy_open || self.consent.is_some() || self.preferences.discard,
+                    self.policy_open
+                        || self.alerts_open
+                        || self.consent.is_some()
+                        || self.preferences.discard,
                 );
             }
             self.test_clip(ctx);

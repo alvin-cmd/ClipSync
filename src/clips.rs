@@ -1,6 +1,8 @@
 //! The approval queue belongs to one lobby. Nothing here persists in settings.
 mod files;
 mod incoming;
+pub(crate) mod library;
+pub(crate) mod media;
 #[cfg(test)]
 mod tests;
 mod transport;
@@ -8,7 +10,7 @@ mod transport;
 use crate::lobby::Lobby;
 use anyhow::{Result, ensure};
 use eframe::egui;
-use files::Clip;
+pub(crate) use files::{Clip, MAX_BYTES};
 use shortroom::Member;
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -48,6 +50,7 @@ struct Approval {
 
 #[derive(Default)]
 struct Queue {
+    banner: crate::banner::Settings,
     view: View,
     pending: VecDeque<Clip>,
     outgoing: Option<Clip>,
@@ -106,6 +109,17 @@ impl Clips {
             queued: q.pending.len(),
             sending: q.active.is_some(),
             ..q.view.clone()
+        }
+    }
+
+    pub fn set_banner(&self, settings: crate::banner::Settings) {
+        self.inner.lock().unwrap().banner = settings;
+    }
+
+    pub fn notice(&self, notice: crate::banner::Notice) {
+        let q = self.inner.lock().unwrap();
+        if !q.closed && !q.paused {
+            q.banner.notify(notice);
         }
     }
 
@@ -223,7 +237,7 @@ impl Clips {
     pub fn capture(&self) -> Option<Capture> {
         let mut q = self.inner.lock().unwrap();
         let folder = q.view.folder.clone()?;
-        if !self.power.current() || q.paused || q.closed || q.members.len() < 2 {
+        if !self.power.current() || q.paused || q.closed || q.members.is_empty() {
             return None;
         }
         if q.watching {
@@ -260,11 +274,18 @@ impl Clips {
                 let found = files::wait_for_replay(&capture, confirmed.as_deref(), || {
                     this.power.current() && this.inner.lock().unwrap().generation == generation
                 });
+                let mut path = None;
                 this.update(|q| {
                     if !this.power.current() || q.generation != generation {
                         return;
                     }
                     q.watching = false;
+                    path = found.as_ref().ok().map(|c| c.path.clone());
+                    q.banner.notify(if found.is_ok() || confirmed.is_some() {
+                        crate::banner::Notice::Saved
+                    } else {
+                        crate::banner::Notice::Requested
+                    });
                     // A shortcut confirms only that input was sent. Even a single
                     // fresh file could have been written by an unrelated app.
                     match found {
@@ -273,6 +294,7 @@ impl Clips {
                         Ok(clip) if q.contains(&clip) => {}
                         Ok(clip)
                             if confirmed.is_some()
+                                && q.members.len() > 1
                                 && capture.automatic
                                 && q.view.automatic
                                 && q.active.is_none() =>
@@ -288,6 +310,9 @@ impl Clips {
                         Err(e) => q.view.message = e.to_string(),
                     }
                 });
+                if let Some(path) = path {
+                    let _ = library::link(&path, true);
+                }
             });
         if result.is_err() {
             self.update(|q| {
@@ -301,6 +326,17 @@ impl Clips {
 
     pub fn add(&self, path: PathBuf) -> Result<()> {
         let clip = Clip::open(path)?;
+        let path = clip.path.clone();
+        self.add_clip(clip)?;
+        let _ = library::link(&path, true);
+        Ok(())
+    }
+
+    pub fn add_clip(&self, clip: Clip) -> Result<()> {
+        ensure!(
+            clip.size <= MAX_BYTES,
+            "Trim this clip to 512 MiB or less first."
+        );
         let mut q = self.inner.lock().unwrap();
         q.enqueue(clip)?;
         // A manual selection takes precedence over a still-unresolved match.
@@ -313,9 +349,33 @@ impl Clips {
         Ok(())
     }
 
-    pub fn preview(&self, id: u64) -> Result<()> {
-        let clip = self.inner.lock().unwrap().review(id)?.clone();
-        clip.preview()
+    pub fn preview(&self, id: u64) -> Result<Clip> {
+        Ok(self.inner.lock().unwrap().review(id)?.clone())
+    }
+
+    pub fn review_id(&self, clip: &Clip) -> Option<u64> {
+        self.inner
+            .lock()
+            .unwrap()
+            .pending
+            .front()
+            .filter(|c| c.identity == clip.identity)
+            .map(|c| c.id)
+    }
+
+    // Saving is never approval. Match the pinned source even if a roster
+    // change refreshed its button ID mid-edit. Oversize cuts stay local.
+    pub fn use_edit(&self, source: &Clip, edited: &Clip) {
+        self.update(|q| {
+            if let Some(i) = q.pending.iter().position(|c| c.identity == source.identity) {
+                q.pending.remove(i);
+                if edited.size <= MAX_BYTES && !q.contains(edited) {
+                    let mut replacement = edited.clone();
+                    replacement.refresh_id();
+                    q.pending.insert(i, replacement);
+                }
+            }
+        });
     }
 
     pub fn skip(&self, id: u64) -> Result<()> {

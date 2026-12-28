@@ -195,7 +195,7 @@ impl ClipSync {
         } else if !armed {
             "Resume clipping in the lobby to send or receive clips."
         } else if view.automatic {
-            "New clips go to these players. Automatic sharing stops if you pause or the player list changes."
+            "OBS sends full clips without review. Switch to manual to preview and edit before sharing."
         } else if !can_auto {
             "Shortcuts can’t confirm which file was saved. Review each clip before sending. Automatic sharing requires OBS."
         } else if view.folder.is_some() {
@@ -364,16 +364,16 @@ impl ClipSync {
                 Sense::hover(),
             )
             .on_hover_text(path.display().to_string());
-            let preview_x = if compact { left - 10. } else { right - 407. };
+            let mut preview = None;
             ui.push_id((audience_id, id), |ui| {
                 if style::action(
                     ui,
-                    r(preview_x, controls, 110., 40.),
-                    "Preview",
+                    r(right - 382., controls, 84., 40.),
+                    "Edit",
                     Text,
-                    Some(Glyph::Play),
+                    Some(Glyph::Edit),
                 ) {
-                    panel.result(clips.preview(*id));
+                    preview = Some(true);
                 }
                 if button(
                     ui,
@@ -383,18 +383,33 @@ impl ClipSync {
                 ) {
                     panel.result(clips.skip(*id));
                 }
-                let reason = blocked.or(busy);
                 if style::action_hint(
                     ui,
                     r(right - 167., controls, 145., 40.),
-                    "Send to all",
-                    if reason.is_none() { Primary } else { Disabled },
-                    None,
-                    reason.unwrap_or_default(),
+                    "Review clip",
+                    if picking.is_none() && !confirming {
+                        Primary
+                    } else {
+                        Disabled
+                    },
+                    Some(Glyph::Play),
+                    "Finish the current action first.",
                 ) {
-                    panel.result(clips.send(&room.members, *id));
+                    preview = Some(false);
                 }
             });
+            if let Some(edit) = preview
+                && !selecting
+                && !confirming
+            {
+                match clips.preview(*id) {
+                    Ok(clip) => {
+                        self.open_viewer(ui.ctx(), clip, edit);
+                        return;
+                    }
+                    Err(e) => panel.error = Some(e.to_string()),
+                }
+            }
         } else {
             paragraph(
                 ui,

@@ -219,6 +219,7 @@ impl Session {
         };
         let state = Arc::new(State::default());
         let clips = Clips::new(ctx);
+        clips.set_banner(settings.banner);
         let reports = Reports::default();
         let route = Arc::new(Mutex::new(Route {
             group,
@@ -427,6 +428,7 @@ impl Session {
             if active.target != target || changed {
                 state.changed_route();
             }
+            clips.set_banner(profile.banner);
             if folder_changed {
                 clips.replace_folder(profile.clip_folder);
             } else if active.target != target || turn_off {
@@ -531,8 +533,19 @@ fn start_output(
                     if let Some(capture) = capture {
                         let confirmed = result.as_ref().ok().and_then(|r| r.confirmed.clone());
                         clips.after_save(capture, active() && result.is_ok(), confirmed);
+                    } else if active()
+                        && let Ok(outcome) = &result
+                    {
+                        clips.notice(if outcome.confirmed.is_some() {
+                            crate::banner::Notice::Saved
+                        } else {
+                            crate::banner::Notice::Requested
+                        });
                     }
                     if active() {
+                        if result.is_err() {
+                            clips.notice(crate::banner::Notice::Failed);
+                        }
                         feed.post(match result {
                             Ok(outcome) => Update::Message(outcome.message),
                             Err(e) => Update::Failed(format!("{e:#}")),

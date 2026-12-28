@@ -246,6 +246,7 @@ pub struct Settings {
     pub group: String,
     pub obs_port: u16,
     pub clip_folder: Option<PathBuf>,
+    pub banner: crate::banner::Settings,
     pub prefer_auto: bool,
     #[serde(skip)]
     pub password: String,
@@ -260,6 +261,7 @@ impl Default for Settings {
             group: "F9".into(),
             obs_port: 4455,
             clip_folder: None,
+            banner: Default::default(),
             prefer_auto: false,
             password: String::new(),
         }

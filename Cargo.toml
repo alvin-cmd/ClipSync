@@ -8,6 +8,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
+ab_glyph = "0.2"
 anyhow = "1"
 eframe = { version = "0.32.3", default-features = false, features = ["glow", "default_fonts", "accesskit"] }
 image = { version = "0.25", default-features = false, features = ["ico", "png"] }
@@ -25,8 +26,17 @@ tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros", "fs"
 windows = { version = "0.62", features = [
   "Data_Xml_Dom",
   "Foundation",
+  "Graphics_DirectX_Direct3D11",
+  "Graphics_Imaging",
+  "Media_Core",
+  "Media_Editing",
+  "Media_MediaProperties",
+  "Media_Playback",
+  "Media_Transcoding",
+  "Storage_Streams",
   "Storage_Search",
   "UI_Notifications",
+  "Win32_Media_MediaFoundation",
   "Win32_UI_Shell",
   "Win32_System_Com",
   "Win32_System_WinRT",

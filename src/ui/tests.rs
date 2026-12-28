@@ -73,6 +73,29 @@ impl Preview {
         }
     }
 
+    fn context_action(&mut self, pos: egui::Pos2, title: &str) {
+        for pressed in [true, false] {
+            self.frame(vec![
+                Input::PointerMoved(pos),
+                Input::PointerButton {
+                    pos,
+                    button: PointerButton::Secondary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+        }
+        self.frame(vec![]);
+        self.frame(vec![]);
+        let item = self
+            .ctx
+            .read_response(Id::new(("segment-context", title)))
+            .expect("context menu")
+            .rect;
+        assert!((140. ..=180.).contains(&item.width()));
+        self.click(item.center().x, item.center().y);
+    }
+
     fn approve_lobby(&mut self) {
         assert!(self.app.consent.is_some());
         assert!(self.app.session.is_none());
@@ -453,6 +476,7 @@ fn all_pages_survive_resize_and_dpi_changes() {
             Page::Connecting,
             Page::Room,
             Page::Clips,
+            Page::Library,
         ] {
             view.app.page = page;
             let mut raw = RawInput {
@@ -728,4 +752,195 @@ fn creating_and_ending_three_rooms_does_not_restore_old_events() {
         client.frame(vec![]);
         assert_eq!(client.app.page, Page::Home);
     }
+}
+
+#[test]
+fn clips_sidebar_works_without_a_lobby_and_banner_settings_can_be_cancelled() {
+    let mut profile = Settings::default();
+    profile.select(Recorder::Medal);
+    let mut view = Preview::with(profile);
+    view.click(36., 171.);
+    assert_eq!(view.app.page, Page::Library);
+    assert!(view.app.session.is_none());
+    view.click(848., 26.);
+    view.click(300., 96.);
+    assert!(view.app.alerts_open);
+    view.press(Key::Escape);
+    assert!(!view.app.alerts_open);
+    view.app.settings.banner.enabled = false;
+    view.click(753., 592.);
+    assert_eq!(view.app.page, Page::Library);
+    assert!(view.app.settings.banner.enabled);
+    view.click(36., 99.);
+    assert_eq!(view.app.page, Page::Home);
+}
+
+#[test]
+#[ignore = "Requires CLIPSYNC_TEST_VIDEO (a synthetic 4 second MP4) and Windows video codecs"]
+fn native_review_cut_and_approve() -> Result<()> {
+    let _guard = LOCAL_DISCOVERY.lock().unwrap();
+    let mut profile = Settings {
+        player: "Host".into(),
+        ..Default::default()
+    };
+    profile.select(Recorder::Medal);
+    let mut host = Preview::with(profile.clone());
+    profile.player = "Guest".into();
+    let mut guest = Preview::with(profile);
+    host.click(560., 285.);
+    host.approve_lobby();
+    host.wait_for(|a| a.page == Page::Room);
+    guest.app.begin_connect(
+        &guest.ctx,
+        Some(host.app.room.as_ref().unwrap().invite.clone()),
+    );
+    guest.wait_for(|a| a.page == Page::Room);
+    host.wait_for(|a| a.room.as_ref().is_some_and(|r| r.members.len() == 2));
+    let clips = host.app.session.as_ref().unwrap().clips.clone();
+    let path = std::path::PathBuf::from(std::env::var("CLIPSYNC_TEST_VIDEO")?);
+    let original = std::fs::read(&path)?;
+    clips.add(path.clone())?;
+    let initial = clips.view().next.unwrap().2;
+    host.click(36., 244.);
+    assert_eq!(host.app.page, Page::Clips);
+    host.click(909., 456.);
+    assert_eq!(host.app.page, Page::Viewer);
+    let ready = |a: &ClipSync| a.viewer.as_ref().is_some_and(|v| v.ready());
+    host.wait_for(ready);
+    host.click(945., 83.);
+    assert!(host.app.viewer.as_ref().unwrap().editing);
+    // Exercise the real transport, toolbar, filmstrip and both delete paths.
+    let length = |app: &ClipSync| app.viewer.as_ref().unwrap().draft_duration();
+    let second = crate::clips::media::SECOND;
+    let drag = |x, pressed| Input::PointerButton {
+        pos: pos2(x, 521.),
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    host.frame(vec![
+        Input::PointerMoved(pos2(116., 521.)),
+        drag(116., true),
+    ]);
+    host.frame(vec![Input::PointerMoved(pos2(332., 521.))]);
+    host.frame(vec![drag(332., false)]);
+    host.click(165., 481.); // Scissors
+    host.click(332., 563.);
+    host.click(768., 563.);
+    assert_eq!(length(&host.app), 4 * second);
+    host.click(550., 563.);
+    host.press(Key::Delete);
+    let trimmed = length(&host.app);
+    assert!(
+        (trimmed - 17 * second / 10).abs() < second / 40,
+        "duration after Del: {trimmed}"
+    );
+    host.wait_for(ready);
+    host.click(302., 481.); // Undo
+    host.wait_for(ready);
+    assert_eq!(length(&host.app), 4 * second);
+    // Right-click has to target the piece under the mouse, regardless of the previous selection.
+    host.click(150., 563.);
+    host.context_action(pos2(550., 563.), "Delete");
+    assert_eq!(length(&host.app), trimmed);
+    host.wait_for(ready);
+    host.click(928., 83.);
+    host.wait_for(|a| ready(a) && !a.viewer.as_ref().unwrap().editing);
+    let (edited, _, new) = clips.view().next.unwrap();
+    assert_ne!(new, initial);
+    assert_ne!(edited, path);
+    if let Some(dir) = std::env::var_os("CLIPSYNC_TEST_OUTPUT") {
+        std::fs::copy(
+            &edited,
+            std::path::PathBuf::from(dir).join("from-timeline.mp4"),
+        )?;
+    }
+    assert!(!clips.view().sending);
+    assert_eq!(guest.app.session.as_ref().unwrap().clips.view().received, 0);
+    assert!(
+        clips
+            .send(&host.app.room.as_ref().unwrap().members, initial)
+            .is_err()
+    );
+    host.click(925., 592.);
+    guest.wait_for(|a| a.session.as_ref().unwrap().clips.view().received == 1);
+    assert_eq!(host.app.page, Page::Clips);
+    assert_eq!(std::fs::read(path)?, original);
+    Ok(())
+}
+
+#[test]
+#[ignore = "Requires CLIPSYNC_TEST_AUDIO with Windows video codecs"]
+fn native_audio_timeline() -> Result<()> {
+    use crate::clips::{Clip, media::SECOND};
+    let mut profile = Settings::default();
+    profile.select(Recorder::Medal);
+    let mut view = Preview::with(profile);
+    let file = std::path::PathBuf::from(std::env::var("CLIPSYNC_TEST_AUDIO")?);
+    let before = std::fs::read(&file)?;
+    view.app
+        .open_viewer(&view.ctx, Clip::local(file.clone())?, true);
+    let ready = |a: &ClipSync| a.viewer.as_ref().is_some_and(|v| v.ready());
+    view.wait_for(ready);
+    view.frame(vec![]);
+    view.context_action(pos2(550., 565.), "Separate audio");
+    let draft = |v: &Preview| v.app.viewer.as_ref().unwrap().draft().0.clone();
+    assert!(draft(&view).audio.is_some());
+    view.wait_for(|app| app.viewer.as_ref().unwrap().draft().2);
+    view.click(124., 559.);
+    assert!(draft(&view).silent);
+    view.click(124., 559.);
+    assert!(!draft(&view).silent);
+    let zoom = |v: &mut Preview, y: f32| {
+        v.frame(vec![
+            Input::PointerMoved(pos2(570., 558.)),
+            Input::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: vec2(0., y),
+                modifiers: Modifiers::CTRL,
+            },
+        ])
+    };
+    zoom(&mut view, 2.);
+    assert!(view.app.viewer.as_ref().unwrap().draft().1 > 1.5);
+    zoom(&mut view, -2.);
+    assert_eq!(view.app.viewer.as_ref().unwrap().draft().1, 1.);
+    // The toolbar button and S split at the playhead. The scissors use the click location.
+    view.click(362., 456.);
+    view.click(205., 420.);
+    let first = draft(&view);
+    assert_eq!(first.audio.as_ref().unwrap().len(), 2);
+    assert!((first.audio.unwrap()[0].source.end - SECOND).abs() < SECOND / 10);
+    view.click(302., 420.);
+    view.click(362., 560.);
+    view.press(Key::S);
+    assert_eq!(draft(&view).audio.unwrap().len(), 2);
+    view.click(302., 420.);
+    view.click(164., 420.);
+    view.click(362., 561.);
+    view.click(778., 561.);
+    assert_eq!(draft(&view).spans.len(), 1);
+    assert_eq!(draft(&view).audio.unwrap().len(), 3);
+    view.context_action(pos2(565., 562.), "Mute");
+    assert!(draft(&view).audio.unwrap()[1].muted);
+    view.wait_for(ready);
+    view.press(Key::M);
+    assert!(!draft(&view).has_mutes());
+    view.wait_for(ready);
+    view.press(Key::M);
+    assert!(draft(&view).audio.unwrap()[1].muted);
+    view.wait_for(ready);
+    view.frame(vec![]);
+    view.click(928., 83.);
+    view.wait_for(|app| ready(app) && !app.viewer.as_ref().unwrap().editing);
+    let result = view.app.viewer.as_ref().unwrap().draft().3;
+    assert_ne!(result, file);
+    assert_eq!(before, std::fs::read(file)?);
+    if let Some(dir) = std::env::var_os("CLIPSYNC_TEST_OUTPUT") {
+        std::fs::copy(
+            result,
+            std::path::PathBuf::from(dir).join("from-audio-ui.mp4"),
+        )?;
+    }
+    Ok(())
 }

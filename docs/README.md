@@ -1,6 +1,6 @@
 # ClipSync player guide
 
-[ClipSync](../README.md) · [Install](../README.md#install-on-windows) · [Recorders](#recorders) · [Lobbies](#lobbies) · [Sharing](#sharing) · [Privacy](#privacy) · [Help](#troubleshooting)
+[ClipSync](../README.md) · [Install](../README.md#install-on-windows) · [Recorders](#recorders) · [Lobbies](#lobbies) · [My clips](#my-clips) · [Editing](#cut-a-clip) · [Sharing](#sharing) · [Privacy](#privacy) · [Help](#troubleshooting)
 
 ## Recorders
 
@@ -50,19 +50,63 @@ Windows can also deliver the recorder shortcut to the foreground app. Avoid bind
 - **Leave lobby** disconnects a guest. **End lobby** disconnects everyone. Each new lobby gets a fresh invite.
 - **Connection lost** can take about 30 seconds to appear after a crash. Sleep or resume ends the local session. Rejoin manually if the host is still there. If the host left or went to sleep, create a new lobby.
 
+## My clips
+
+<p>
+  <a href="screens/library.png"><img src="screens/library.png" width="49%" alt="Search recordings, received clips and edited copies in My clips"></a>
+  <a href="screens/editor.png"><img src="screens/editor.png" width="49%" alt="ClipSync scissors tool and a selected segment outlined in orange"></a>
+</p>
+
+The development build adds **My clips** to the left sidebar. After setup you can browse recordings, received clips and edits without joining a lobby. Choose **Add folder** to include a local folder and its game subfolders, or **Add clip** for one video. The recorder folder in Settings also appears here. Library links never enable automatic sharing. Open **…** to unlink a file or folder without deleting it.
+
+**My clips** shows a video thumbnail, duration and name for each local clip. Hover over the thumbnail for the file path and size. Click a thumbnail to open the player or the pencil to edit. For incoming clips, select **Load thumbnail** or open the clip yourself. Only open videos from people you trust. Playback depends on your installed Windows codecs.
+
+Drag the timeline to scrub, press **Space** to play or pause and use the left or right arrow to step by 0.1 seconds. **Ctrl + scroll** zooms around the cursor. Drag the bar below the tracks to pan. Click the zoom value to [fit the whole replay](screens/audio-editor.png).
+
+### Cut a clip
+
+1. **Split at the playhead.** Click the track you want to edit. Drag the ruler to place the orange line, then press **S** or click **Split at playhead**.
+2. **Split where you click.** Choose the **scissors** or press **C**. Click once at the start of a section and again at the end. ClipSync switches back to the pointer and selects the middle segment. Press **V** to switch back after just one cut.
+3. **Delete footage.** Select a video segment and press **Delete**, click the trash icon or [right-click and choose Delete](screens/editor-menu.png). The gap closes on both tracks. **Ctrl+Z** undoes a change and **Ctrl+Y** redoes it.
+
+Splits keep all your footage. Deleting a video segment trims up to 0.15 seconds extra at each new edge to help keep adjacent frames private.
+
+### Mute part of a replay
+
+<a href="screens/audio-editor.png"><picture>
+  <source media="(max-width: 600px)" srcset="screens/audio-compact.png">
+  <img src="screens/audio-editor.png" width="960" alt="The waveform shows two audible sections in teal and a muted section in gray">
+</picture></a>
+
+1. Right-click the filmstrip and choose **Separate audio**. The waveform shows the first embedded audio stream. Game and microphone sounds recorded together stay together.
+2. [Zoom in](screens/audio-zoom.png) and use the scissors on the waveform to cut around the sound. Select the piece and press **M** or right-click and choose **Mute**. Muted pieces turn gray. Press **M** again to restore sound.
+3. Click the **speaker to the left of the waveform** to mute the entire track. The speaker next to the playback controls only affects what you hear in the player.
+
+Muting keeps the picture and timing intact. ClipSync adds up to 60 milliseconds of silence on either side of a muted section to account for audio encoding.
+
+### Save and review
+
+Choose **Save copy** to make an MP4 in **My clips → Edits** at up to 1920 × 1080. The original stays on your PC. Play the new copy and check the picture and sound around each cut. If you edited a clip waiting for manual approval, the new copy takes its place in the queue. Copies over 512 MiB stay local and the original leaves the queue. Choose **Send to all** only when you’re ready.
+
+### Clip banner
+
+Open **Settings → Clip banner** to try a corner, adjust the space from the edge or switch alerts off. Select **Done**, then **Save settings**. The banner starts below the top-left corner to leave space for other recorders. ClipSync asks Windows to [exclude the banner from capture](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowdisplayaffinity). Some recording paths may still capture it, and exclusive fullscreen games may hide it. Check a test recording with your usual game and recorder.
+
+**Clip saved** means OBS reported a save or ClipSync found a new finished file. **Clip requested** means ClipSync could only confirm the request. Configure your recorder’s output folder in Settings to help match new recordings.
+
 ## Sharing
 
 [![Review a local replay and see the recipients before sending](screens/review.png)](screens/review.png)
 
 ### Review each clip
 
-**Manual** is the default. Open **Clips** or select the **Sharing** row in your lobby. Use **Choose clip** to pick a video, or **Choose folder** to watch the recorder’s output folder. Export clips from in-app libraries first.
+**Manual** is the default. Open **Review** in your lobby (**Clips** in the portable alpha.5 release) or select the **Sharing** row. Use **Choose clip** to pick a video, or **Choose folder** to watch the recorder’s output folder. Export clips from in-app libraries first.
 
-**Preview** opens the video in your usual player. **Send to all** sends it to the listed recipients. **Keep local** removes the item from the queue and leaves the original on your PC. Choosing a file manually takes priority over an unfinished folder lookup. The queue holds up to eight clips, including an active transfer.
+In the development build, **Review clip** opens the in-app player. Use **Edit** to [cut a clip](#cut-a-clip) first. Check the recipients, then select **Send to all** or **Keep local**. You can also use **Queue for review** from your library during a lobby. Choosing a file manually takes priority over an unfinished folder lookup. The queue holds up to eight clips, including an active transfer. Larger files can be trimmed in **My clips** before adding them to the queue.
 
 ### Share automatically
 
-**Automatic sharing requires OBS.** Shortcut-based recorders cannot confirm a specific file, so review those clips manually. The preference in Settings only controls whether you’re prompted for approval.
+**Automatic sharing requires OBS and sends full recordings without preview.** Leave sharing on Manual if you want to make cuts before anyone receives a replay. The preference in Settings only controls whether you’re prompted for approval.
 
 1. Select **Switch to automatic…** and choose a folder reserved for game clips.
 2. [Check the recipients](screens/auto-share.png) and select **Enable for this lobby**. Matching new clips include their audio.

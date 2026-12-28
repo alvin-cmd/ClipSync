@@ -21,6 +21,42 @@ pub(super) struct Form {
 }
 
 impl ClipSync {
+    pub(super) fn alerts_dialog(&mut self, ctx: &Context) {
+        use crate::banner::{Corner::*, Notice};
+        let banner = &mut self.settings.banner;
+        let response = privacy::modal("clip-alerts").show(ctx, |ui| {
+            ui.set_width((ctx.screen_rect().width()-86.).min(422.));
+            ui.label(egui::RichText::new("Clip banner").font(strong(22.)));
+            ui.add_space(8.);
+            ui.checkbox(&mut banner.enabled, "Show a short banner when ClipSync requests a save");
+            ui.add_space(6.);
+            ui.add_enabled_ui(banner.enabled, |ui| {
+                ui.horizontal(|ui| {
+                    for (corner, title) in [(TopLeft,"Top left"),(TopRight,"Top right"),(BottomLeft,"Bottom left"),(BottomRight,"Bottom right")] {
+                        ui.selectable_value(&mut banner.corner, corner, title);
+                    }
+                });
+                ui.add_space(4.);
+                ui.horizontal(|ui| {
+                    ui.label("Extra space from edge");
+                    ui.add(egui::Slider::new(&mut banner.inset, 0..=320).suffix(" px"));
+                });
+            });
+            ui.add_space(6.);
+            ui.label(egui::RichText::new("Leave room for Medal or NVIDIA alerts. ClipSync requests Windows capture exclusion. Some recorders may still show the banner.").color(SECONDARY));
+            ui.add_space(10.);
+            ui.horizontal(|ui| {
+                if ui.add_enabled(banner.enabled,egui::Button::new("Preview banner")).clicked() {
+                    banner.notify(Notice::Test);
+                }
+                ui.button("Done").clicked()
+            }).inner
+        });
+        if response.inner || response.should_close() {
+            self.alerts_open = false;
+        }
+    }
+
     pub(super) fn active_profile(&self) -> &Settings {
         self.previous
             .as_ref()
@@ -403,6 +439,16 @@ impl ClipSync {
                 return;
             }
             heading(ui, x + 46., top + 44., "Settings", 30.);
+            if style::action(
+                ui,
+                r(x + 190., top + 26., 140., 36.),
+                "Clip banner",
+                Normal,
+                Some(Glyph::Mark),
+            ) && !busy
+            {
+                self.alerts_open = true;
+            }
             if let Some(room) = &self.room {
                 let t = format!("In lobby  ·  {} / 8", room.members.len());
                 let width = ui
@@ -489,7 +535,7 @@ impl ClipSync {
             r(end - width, y + 23., width, h),
             "Automatic",
             if can_auto {
-                "Confirm the players, then share OBS replays."
+                "Send full OBS clips without review."
             } else {
                 "Requires OBS to identify the saved file."
             },

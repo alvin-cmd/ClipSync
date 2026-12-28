@@ -507,6 +507,7 @@ pub fn field(
     ui.ctx().accesskit_node_builder(resp.id, |node| {
         node.set_label(match id {
             "player" => "Nickname",
+            "library-search" => "Search clips",
             "port" => "OBS WebSocket port",
             "password" => "OBS WebSocket password",
             "group" => "Group shortcut",

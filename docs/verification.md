@@ -1,8 +1,24 @@
 # Screenshots and checks
 
-[ClipSync](../README.md) · [Player guide](README.md) · [Lobbies](#in-a-lobby) · [Clip sharing](#clip-sharing) · [Development](#development)
+[ClipSync](../README.md) · [Player guide](README.md) · [Editor](#library-and-editor) · [Lobbies](#in-a-lobby) · [Clip sharing](#clip-sharing) · [Development](#development)
 
-These Windows captures use sample data. The invite codes, player names and clips are examples. Open any image at its original resolution. These images predate the final kick-and-lock wording and OBS-only automatic sharing rules. See the [engineering audit](engineering-audit.md) for what changed, test results and remaining release checks.
+These Windows captures use sample data. Open any image at its original resolution. The library and editor reflect the development build. Some earlier lobby screens predate the final kick-and-lock wording and OBS-only automatic sharing rules. See the [engineering audit](engineering-audit.md) for release checks.
+
+## Library and editor
+
+<p align="center">
+  <a href="screens/library.png"><img src="screens/library.png" width="49%" alt="Local thumbnails and clip lengths in My clips"></a>
+  <a href="screens/preview.png"><img src="screens/preview.png" width="49%" alt="Playing a local replay without joining a lobby"></a>
+</p>
+
+<p align="center">
+  <a href="screens/editor.png"><img src="screens/editor.png" width="49%" alt="A video segment selected between two cuts"></a>
+  <a href="screens/editor-menu.png"><img src="screens/editor-menu.png" width="49%" alt="Right-click a segment to split, separate audio or delete"></a>
+</p>
+
+[![A muted section of a replay in the audio timeline](screens/audio-editor.png)](screens/audio-editor.png)
+
+[Zoomed timeline](screens/audio-zoom.png) · [Compact editor](screens/audio-compact.png) · [Editing controls](README.md#cut-a-clip)
 
 ## Recorder setup
 
@@ -146,10 +162,18 @@ The default suite uses local peers and a simulated OBS server. It disables recor
 | Save requests | Shortcut conflicts, partial key delivery, canceled requests and a local OBS protocol simulator. The simulator exercises disabled replay, rejected saves, bad replies and timeouts. |
 | Lobbies | Real local peer traffic with in-memory discovery. Tests cover up to eight players, simultaneous requests, recorder status, pause, locking, kicking with a pending request, reused slots, reconnects and host shutdown. |
 | UI | First-run sharing, unsaved edits, saving and canceling settings during a lobby, keyboard selection, invite paste, invalid characters, kick menu, rapid navigation and resizing at five render scales. |
+| Editor | Source timing across cuts and deletions, audio splits, per-segment mute, peak levels in a stereo waveform, zoom and undo. |
 | Sharing | Three and eight local peers exchange synthetic files. Check approval, receiver counts, exact contents, overlapping saves, missing receipts, pause and roster changes. |
 | Storage | Missing and corrupted files, atomic replacement and exclusion of OBS passwords from saved settings. |
 
 ### Additional local tests
+
+On an interactive Windows PC with FFmpeg and ffprobe on PATH, run `./tests/clip-editor.Tests.ps1`. The app uses Windows codecs. FFmpeg generates synthetic replays and independently decodes the exported files at 30 and 60 fps.
+
+- **Video** tests remove a red scene and its tone, keep the scenes on either side and check the file sent after approval in a local lobby.
+- **Audio** tests separate the track, zoom, split at the playhead and at the cursor, undo and mute a section. They check that the muted interval is silent, surrounding audio is audible and the video stays intact. A full-track mute must leave no audio stream.
+
+To preview the desktop banner and test Windows capture exclusion, run `cargo test --release --locked --bin clipsync native_banner -- --ignored`.
 
 The eight-process test starts seven additional local test clients. The large transfer test writes roughly 1.5 GiB across three temporary directories. The conflict test briefly registers Ctrl+Alt+Shift+F24. The crash test force-closes its own test child and waits for the connection timeout. None of these commands publishes an invite. Running **all** ignored tests would also run a public discovery test.
 

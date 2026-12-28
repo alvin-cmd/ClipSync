@@ -25,10 +25,10 @@ use windows_sys::Win32::{
     },
 };
 
-pub(super) const MAX_BYTES: u64 = 512 * 1024 * 1024;
+pub(crate) const MAX_BYTES: u64 = 512 * 1024 * 1024;
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
-fn inbox_path() -> Result<PathBuf> {
+pub(super) fn profile_path() -> Result<PathBuf> {
     #[cfg(test)]
     let root = {
         thread_local! {
@@ -38,11 +38,19 @@ fn inbox_path() -> Result<PathBuf> {
     };
     #[cfg(not(test))]
     let root = crate::profile::directory()?;
-    Ok(root.join("Inbox"))
+    Ok(root)
+}
+
+fn inbox_path() -> Result<PathBuf> {
+    Ok(profile_path()?.join("Inbox"))
 }
 
 pub fn inbox() -> Result<PathBuf> {
-    let path = inbox_path()?;
+    subfolder("Inbox")
+}
+
+pub(super) fn subfolder(name: &str) -> Result<PathBuf> {
+    let path = profile_path()?.join(name);
     // Check existing ancestors *before* creating either subdirectory.
     let app = path.parent().context("Missing app data directory.")?;
     let _root = pin_folder(app.parent().context("Missing app data directory.")?)?;
@@ -133,15 +141,17 @@ pub(crate) fn pin_folder(path: &Path) -> Result<Vec<File>> {
 pub(crate) fn check_folder(path: &Path) -> Result<()> {
     ensure!(path.parent().is_some(), "Choose a local recorder folder.");
     let guard = pin_folder(path)?;
-    let inbox = inbox_path()?;
-    let outside = "Choose the recorder’s output folder, outside the inbox.";
-    ensure!(!path.starts_with(&inbox), outside);
+    let outside = "Choose a recorder folder outside the inbox and saved edits.";
     // Compare directory identities too. Windows may spell the same folder
     // with different case or a short alias.
-    if let Ok(pinned) = pin_folder(&inbox) {
-        let parent = file_id(pinned.last().unwrap())?;
-        for dir in guard {
-            ensure!(file_id(&dir)? != parent, outside);
+    for folder in ["Inbox", "Edits"] {
+        let protected = profile_path()?.join(folder);
+        ensure!(!path.starts_with(&protected), outside);
+        if let Ok(pinned) = pin_folder(&protected) {
+            let parent = file_id(pinned.last().unwrap())?;
+            for dir in &guard {
+                ensure!(file_id(dir)? != parent, outside);
+            }
         }
     }
     Ok(())
@@ -182,7 +192,7 @@ fn identity(file: &File) -> Result<BY_HANDLE_FILE_INFORMATION> {
     Ok(info)
 }
 
-pub(super) type FileId = (u32, u32, u32);
+pub(crate) type FileId = (u32, u32, u32);
 fn file_id(file: &File) -> Result<FileId> {
     let info = identity(file)?;
     Ok((
@@ -193,7 +203,7 @@ fn file_id(file: &File) -> Result<FileId> {
 }
 
 #[derive(Clone)]
-pub(super) struct Clip {
+pub(crate) struct Clip {
     pub id: u64,
     pub identity: FileId,
     pub path: PathBuf,
@@ -208,6 +218,17 @@ impl Clip {
     }
 
     pub fn open(path: PathBuf) -> Result<Self> {
+        let clip = Self::local(path)?;
+        ensure!(
+            clip.size <= MAX_BYTES,
+            "Choose a finished video up to 512 MiB."
+        );
+        Ok(clip)
+    }
+
+    // The transfer limit applies at the queue boundary. A longer recording
+    // can still be opened locally and cut down before sharing.
+    pub fn local(path: PathBuf) -> Result<Self> {
         let ext = extension(&path).context("Choose an MP4, MOV, MKV or WebM video.")?;
         ensure!(
             local_path(&path) && !path.as_os_str().to_string_lossy().ends_with(['/', '\\']),
@@ -226,10 +247,7 @@ impl Clip {
             "Choose a video file, not a shortcut."
         );
         let size = info.len();
-        ensure!(
-            (12..=MAX_BYTES).contains(&size),
-            "Choose a finished video up to 512 MiB."
-        );
+        ensure!(size >= 12, "Wait for the clip to finish saving.");
         let mut head = [0; 12];
         file.read_exact(&mut head)?;
         ensure!(
@@ -268,14 +286,26 @@ impl Clip {
         Ok(unsafe { File::from_raw_handle(handle) })
     }
 
-    pub fn preview(&self) -> Result<()> {
-        let _guard = pin_folder(self.path.parent().context("Missing folder.")?)?;
-        let actual = Self::open(self.path.clone())?;
+    // A linked recorder folder could also expose the Inbox via a Windows
+    // short name or a hard link. Never run a decoder on such an alias.
+    pub(super) fn check_thumbnail_source(&self, parent: &[File]) -> Result<()> {
+        ensure!(identity(&self.file)?.nNumberOfLinks == 1);
+        let inbox = pin_folder(&inbox()?)?;
+        let inbox_id = file_id(inbox.last().unwrap())?;
+        for dir in parent {
+            ensure!(file_id(dir)? != inbox_id);
+        }
+        Ok(())
+    }
+
+    pub(super) fn guard(&self) -> Result<Vec<File>> {
+        let guard = pin_folder(self.path.parent().context("Missing folder.")?)?;
+        let actual = Self::local(self.path.clone())?;
         ensure!(
             self.identity == actual.identity,
             "The file changed. Choose it again."
         );
-        shell_open(&self.path)
+        Ok(guard)
     }
 }
 
@@ -377,7 +407,10 @@ pub(super) fn wait_for_replay(
 
 // Only an explicit user action can launch Explorer or the selected video.
 pub fn open(path: &Path) -> Result<()> {
-    ensure!(path == inbox_path()?, "Unsupported folder.");
+    ensure!(
+        path == inbox_path()? || path == profile_path()?.join("Edits"),
+        "Unsupported folder."
+    );
     let _guard = pin_folder(path)?;
     shell_open(path)
 }
